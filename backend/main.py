@@ -13,6 +13,14 @@ v0.4.3 起另外提供 ``/pairing/tokens`` 系列端点：签发、登记与吊�
 供客户端「设备配对」使用。能力名（`pairing`）追加到 `capabilities` 数组，
 客户端按名字开关功能，不比对版本号。
 
+v1.0.0 起配对码在 ``v=1`` 上追加可选的 ``name``、``alias``、``buser``/``bpass``，
+并对总长设 1800 字符上限；旧客户端忽略未知键，旧码仍可解析。同一版本提供中英文案，
+日志保持中文。
+
+同一版本追加能力 ``pairing_v2``（只进 ``capabilities``，``protocol_version`` 仍为 1）：
+表达配对端支持服务器名称、别名、反代凭据与「仅令牌」模式。仅令牌模式签发时传
+``token_only: true``，配对码退化为 ``v=1&token=…``，地址、名称、别名与反代凭据一律忽略。
+
 三条硬约束（都来自 qwenpaw 的插件加载器）：
 
 1. 模块必须导出名为 ``plugin`` 的对象，并实现 ``register(api)``；加载器用
@@ -92,6 +100,9 @@ CAPABILITIES = (
     "pairing",
     "browser",
     "update",
+    # 配对码扩展：服务器名称、别名、反代凭据与「仅令牌」模式。追加能力不递增
+    # PROTOCOL_VERSION；客户端看到这个名字才启用配对页的新选项。
+    "pairing_v2",
 )
 
 #: 配对码的类型前缀。客户端与服务端各实现一份编解码，靠协议文档里的同一条样例串对齐。
@@ -104,6 +115,17 @@ PAIRING_ALLOWED_DAYS = (7, 30, 90, 0)
 
 #: 单次请求最多接受多少个地址。客户端表单通常只有一两条。
 PAIRING_MAX_ADDRESSES = 8
+
+#: 服务器名称与单条别名的最大字符数。
+PAIRING_NAME_MAX = 64
+PAIRING_ALIAS_MAX = 64
+
+#: 反向代理 Basic 验证的账号与密码各自的最大字符数。
+PAIRING_CREDENTIAL_MAX = 128
+
+#: 配对码总长上限。QR 码 error=M 的容量约 2331 字符，留出余量：
+#: 扫码结果可能被客户端包装上引号或换行，太长的串还会让部分相机识别变慢。
+PAIRING_PAYLOAD_MAX = 1800
 
 #: 推送 channel 的唯一 key。不能与内置 channel 重名。
 PUSH_CHANNEL = "qwenpaw_node_push"
@@ -847,34 +869,34 @@ def _masked_ssh_settings() -> dict:
     }
 
 
-def _validate_ssh_settings(body: dict, current: dict) -> dict:
+def _validate_ssh_settings(body: dict, current: dict, lang: str = "zh") -> dict:
     """校验并合并设置；空白密钥字段表示保留原值。"""
     host = str(body.get("host", current.get("host", "127.0.0.1"))).strip()
     if not host:
-        raise ValueError("主机地址不能为空")
+        raise ValueError(_t("主机地址不能为空", lang))
     try:
         port = int(body.get("port", current.get("port", 22)))
     except (TypeError, ValueError):
-        raise ValueError("端口必须是整数") from None
+        raise ValueError(_t("端口必须是整数", lang)) from None
     if not 1 <= port <= 65535:
-        raise ValueError("端口必须在 1–65535 之间")
+        raise ValueError(_t("端口必须在 1–65535 之间", lang))
     user = str(body.get("user", current.get("user", ""))).strip()
     if not user:
-        raise ValueError("用户名不能为空")
+        raise ValueError(_t("用户名不能为空", lang))
     auth = str(body.get("auth", current.get("auth", "key"))).strip().lower()
     if auth not in ("key", "password"):
-        raise ValueError("认证方式只能是密钥或密码")
+        raise ValueError(_t("认证方式只能是密钥或密码", lang))
     key_source = str(
         body.get("key_source", current.get("key_source", "file")),
     ).strip().lower()
     if key_source not in ("file", "inline"):
-        raise ValueError("私钥来源只能是服务端路径或粘贴私钥")
+        raise ValueError(_t("私钥来源只能是服务端路径或粘贴私钥", lang))
     key_path = str(body.get("key_path", current.get("key_path", ""))).strip()
     if auth == "key" and key_source == "file":
         if not key_path:
-            raise ValueError("密钥认证需要填写服务端私钥路径")
+            raise ValueError(_t("密钥认证需要填写服务端私钥路径", lang))
         if not Path(key_path).expanduser().is_file():
-            raise ValueError("私钥路径不存在或不是文件")
+            raise ValueError(_t("私钥路径不存在或不是文件", lang))
 
     next_data = dict(current)
     next_data.update(
@@ -891,7 +913,9 @@ def _validate_ssh_settings(body: dict, current: dict) -> dict:
     private_key = body.get("private_key")
     if isinstance(private_key, str) and private_key.strip():
         if auth != "key" or key_source != "inline":
-            raise ValueError("只有「密钥 + 粘贴私钥」方式才需要私钥内容")
+            raise ValueError(
+                _t("只有「密钥 + 粘贴私钥」方式才需要私钥内容", lang),
+            )
         next_data["_new_inline_key"] = private_key.strip() + "\n"
     password = body.get("password")
     if isinstance(password, str) and password:
@@ -901,20 +925,20 @@ def _validate_ssh_settings(body: dict, current: dict) -> dict:
         next_data["passphrase"] = passphrase
 
     if auth == "password" and not str(next_data.get("password", "")):
-        raise ValueError("密码认证需要填写登录密码")
+        raise ValueError(_t("密码认证需要填写登录密码", lang))
     if (
         auth == "key"
         and key_source == "inline"
         and "_new_inline_key" not in next_data
         and _read_inline_key() is None
     ):
-        raise ValueError("粘贴私钥方式需要填写私钥内容")
+        raise ValueError(_t("粘贴私钥方式需要填写私钥内容", lang))
     return next_data
 
 
-def _apply_ssh_settings(body: dict) -> dict:
+def _apply_ssh_settings(body: dict, lang: str = "zh") -> dict:
     current = _load_ssh_settings()
-    data = _validate_ssh_settings(body, current)
+    data = _validate_ssh_settings(body, current, lang)
     new_key = data.pop("_new_inline_key", None)
     if new_key is not None:
         _write_inline_key(new_key)
@@ -1119,20 +1143,20 @@ def _save_trusted_addresses(items: list[dict]) -> None:
     )
 
 
-def _validate_trusted_addresses(body: dict) -> list[dict]:
+def _validate_trusted_addresses(body: dict, lang: str = "zh") -> list[dict]:
     items = body.get("items") if isinstance(body, dict) else None
     if not isinstance(items, list):
-        raise ValueError("items 必须是数组")
+        raise ValueError(_t("items 必须是数组", lang))
     result = []
     seen = set()
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError("每一项必须是对象")
+            raise ValueError(_t("每一项必须是对象", lang))
         host = _normalize_host(str(item.get("host", "")))
         if not host:
-            raise ValueError("地址不能为空")
+            raise ValueError(_t("地址不能为空", lang))
         if host in seen:
-            raise ValueError(f"地址重复: {host}")
+            raise ValueError(_t("地址重复: {host}", lang, host=host))
         seen.add(host)
         result.append({"host": host})
     return result
@@ -1273,13 +1297,60 @@ def _save_pairing(data: dict) -> None:
     )
 
 
-def _pair_payload(addresses: list[str], token: str) -> str:
-    """拼配对码。格式与客户端 `PairQr` 一一对应，改一处必须同步另一处。"""
+def _pair_payload(
+    addresses: list[str],
+    token: str,
+    name: str = "",
+    aliases: list[str] | None = None,
+    basic_user: str = "",
+    basic_password: str = "",
+    token_only: bool = False,
+) -> str:
+    """拼配对码。格式与客户端 `PairQr` 一一对应，改一处必须同步另一处。
+
+    键序固定：``v`` → ``name``（可选）→ 每条 ``addr`` → 每条 ``alias``（与地址
+    同数量、同序按位置配对，没有别名也输出空值）→ ``buser``/``bpass``（成对时）
+    → ``token`` 最后。``v`` 恒为 1：新键都是可选的，旧客户端忽略未知键，
+    旧码（没有新键）也仍能被新代码解析。
+
+    ``token_only`` 为真时只输出 ``v`` 与 ``token``：地址、名称、别名与反代凭据
+    全部忽略，客户端按「仅令牌」模式自行填写服务器地址。
+    """
+    if token_only:
+        return (
+            f"{PAIR_URI_SCHEME}://{PAIR_URI_HOST}?v={PAIR_URI_VERSION}"
+            "&token=" + quote(token, safe="")
+        )
     parts = [f"v={PAIR_URI_VERSION}"]
+    if name:
+        parts.append("name=" + quote(name, safe=""))
     for address in addresses:
         parts.append("addr=" + quote(address, safe=""))
+    alias_values = list(aliases or [])
+    for index in range(len(addresses)):
+        alias = alias_values[index] if index < len(alias_values) else ""
+        parts.append("alias=" + quote(alias, safe=""))
+    if basic_user and basic_password:
+        parts.append("buser=" + quote(basic_user, safe=""))
+        parts.append("bpass=" + quote(basic_password, safe=""))
     parts.append("token=" + quote(token, safe=""))
     return f"{PAIR_URI_SCHEME}://{PAIR_URI_HOST}?" + "&".join(parts)
+
+
+def _pairing_payload_limit_error(payload: str, lang: str = "zh") -> str:
+    """配对码超出总长上限时返回可操作的错误文案；未超限返回空串。
+
+    上限是给 QR 码留的：error=M 的容量约 2331 字符，超限的码多数相机扫不出来。
+    """
+    if len(payload) <= PAIRING_PAYLOAD_MAX:
+        return ""
+    return _t(
+        "配对码过长（{length} 字符，上限 {limit}）："
+        "请减少地址条数，或缩短服务器名称与别名",
+        lang,
+        length=len(payload),
+        limit=PAIRING_PAYLOAD_MAX,
+    )
 
 
 def _pair_qrcode_image(payload: str) -> str:
@@ -1421,28 +1492,28 @@ class PairingEditError(Exception):
         self.detail = detail
 
 
-def _rename_pairing_item(data: dict, jti: str, label: str) -> str:
+def _rename_pairing_item(data: dict, jti: str, label: str, lang: str = "zh") -> str:
     """改登记条目的标签。只改本地元数据，令牌本身不受影响。"""
     text = label.strip()[:64]
     if not text:
-        raise PairingEditError(400, "标签不能为空")
+        raise PairingEditError(400, _t("标签不能为空", lang))
     item = data["items"].get(jti)
     if not item:
-        raise PairingEditError(404, "未找到该令牌")
+        raise PairingEditError(404, _t("未找到该令牌", lang))
     if item.get("revoked"):
         # 已吊销的只能删除，避免把作废条目改成看起来仍有效的名字。
-        raise PairingEditError(409, "已吊销的令牌不能改名")
+        raise PairingEditError(409, _t("已吊销的令牌不能改名", lang))
     item["label"] = text
     return text
 
 
-def _delete_pairing_item(data: dict, jti: str) -> None:
+def _delete_pairing_item(data: dict, jti: str, lang: str = "zh") -> None:
     """删除登记条目。只允许删除已吊销的令牌。"""
     item = data["items"].get(jti)
     if not item:
-        raise PairingEditError(404, "未找到该令牌")
+        raise PairingEditError(404, _t("未找到该令牌", lang))
     if not item.get("revoked"):
-        raise PairingEditError(409, "请先吊销再删除")
+        raise PairingEditError(409, _t("请先吊销再删除", lang))
     del data["items"][jti]
 
 
@@ -1457,49 +1528,126 @@ def _pairing_item_view(item: dict) -> dict:
     }
 
 
-def _validate_pairing_request(body: dict) -> dict:
-    """校验签发请求。"""
+def _validate_pairing_request(body: dict, lang: str = "zh") -> dict:
+    """校验签发请求。
+
+    ``aliases`` 与 ``addresses`` 按位置对齐：空白地址被丢弃时，它对应的别名也一并
+    丢弃，避免后面的别名整体错位。缺省或不足的部分补空串到与地址同长。
+
+    ``token_only`` 为真时走「仅令牌」模式：地址、别名、名称与反代凭据都不进配对码，
+    这里直接忽略（也不校验），因此允许 ``addresses`` 为空。
+    """
     try:
         days = int(body.get("expires_in_days", 30))
     except (TypeError, ValueError):
-        raise ValueError("有效期必须是整数天") from None
+        raise ValueError(_t("有效期必须是整数天", lang)) from None
     if days not in PAIRING_ALLOWED_DAYS:
-        allowed = "、".join(str(d) for d in PAIRING_ALLOWED_DAYS if d)
-        raise ValueError(f"有效期只能是 {allowed} 天或 0（长期）")
+        separator = "、" if lang == "zh" else ", "
+        allowed = separator.join(str(d) for d in PAIRING_ALLOWED_DAYS if d)
+        raise ValueError(
+            _t("有效期只能是 {allowed} 天或 0（长期）", lang, allowed=allowed),
+        )
+
+    token_only = _bool_field(body, "token_only", False, lang)
+    label = str(body.get("label", "")).strip()[:64]
+    if token_only:
+        # 地址、别名、名称与反代凭据在界面上已隐藏，第三方客户端也可能照旧传过来：
+        # 一律丢弃，不报错也不写进配对码，避免「传了就会被用上」的错觉。
+        return {
+            "days": days,
+            "token_only": True,
+            "addresses": [],
+            "aliases": [],
+            "name": "",
+            "basic_user": "",
+            "basic_password": "",
+            "label": label,
+        }
 
     raw_addresses = body.get("addresses")
     if not isinstance(raw_addresses, list):
-        raise ValueError("addresses 必须是数组")
+        raise ValueError(_t("addresses 必须是数组", lang))
+
+    raw_aliases = body.get("aliases")
+    if raw_aliases is None:
+        raw_aliases = []
+    if not isinstance(raw_aliases, list):
+        raise ValueError(_t("别名必须是数组", lang))
+    if len(raw_aliases) > len(raw_addresses):
+        raise ValueError(_t("别名条数不能多于地址条数", lang))
+    alias_texts = []
+    for entry in raw_aliases:
+        alias_text = str(entry or "").strip()
+        if len(alias_text) > PAIRING_ALIAS_MAX:
+            raise ValueError(
+                _t("单条别名最多 {limit} 个字符", lang, limit=PAIRING_ALIAS_MAX),
+            )
+        alias_texts.append(alias_text)
+    while len(alias_texts) < len(raw_addresses):
+        alias_texts.append("")
+
     addresses = []
-    for entry in raw_addresses:
+    aliases = []
+    for index, entry in enumerate(raw_addresses):
         text = str(entry or "").strip()
         if not text:
             continue
         if not text.startswith(("http://", "https://")):
-            raise ValueError("地址必须以 http:// 或 https:// 开头")
+            raise ValueError(_t("地址必须以 http:// 或 https:// 开头", lang))
         addresses.append(text.rstrip("/"))
+        aliases.append(alias_texts[index])
     if not addresses:
-        raise ValueError("至少需要一个服务器地址")
+        raise ValueError(_t("至少需要一个服务器地址", lang))
     if len(addresses) > PAIRING_MAX_ADDRESSES:
-        raise ValueError(f"地址最多 {PAIRING_MAX_ADDRESSES} 条")
+        raise ValueError(
+            _t("地址最多 {limit} 条", lang, limit=PAIRING_MAX_ADDRESSES),
+        )
 
-    label = str(body.get("label", "")).strip()[:64]
-    return {"days": days, "addresses": addresses, "label": label}
+    name = str(body.get("name", "") or "").strip()
+    if len(name) > PAIRING_NAME_MAX:
+        raise ValueError(
+            _t("服务器名称最多 {limit} 个字符", lang, limit=PAIRING_NAME_MAX),
+        )
+
+    basic_user = str(body.get("basic_user", "") or "").strip()
+    # 密码按原文保留：首尾空格可能就是凭据的一部分，只拿它判断「是否填写」。
+    basic_password = str(body.get("basic_password", "") or "")
+    if bool(basic_user) != bool(basic_password.strip()):
+        raise ValueError(_t("反向代理账号与密码必须同时填写", lang))
+    if len(basic_user) > PAIRING_CREDENTIAL_MAX:
+        raise ValueError(
+            _t("反向代理账号最多 {limit} 个字符", lang, limit=PAIRING_CREDENTIAL_MAX),
+        )
+    if len(basic_password) > PAIRING_CREDENTIAL_MAX:
+        raise ValueError(
+            _t("反向代理密码最多 {limit} 个字符", lang, limit=PAIRING_CREDENTIAL_MAX),
+        )
+
+    return {
+        "days": days,
+        "token_only": False,
+        "addresses": addresses,
+        "aliases": aliases,
+        "name": name,
+        "basic_user": basic_user,
+        "basic_password": basic_password,
+        "label": label,
+    }
 
 
-def _ssh_credential() -> dict:
+def _ssh_credential(lang: str = "zh") -> dict:
     """按需组装凭据。调用方必须先确认访问策略已放行。
 
     这个返回值含私钥或登录密码，**不能写进任何日志**，也不能放进错误 detail。
     """
     data = _load_ssh_settings()
     if not str(data.get("user", "")).strip():
-        raise HTTPException(404, "SSH 目标尚未配置")
+        raise HTTPException(404, _t("SSH 目标尚未配置", lang))
     auth = str(data.get("auth", "key")).lower()
     if auth == "password":
         password = str(data.get("password", ""))
         if not password:
-            raise HTTPException(409, "SSH 登录密码尚未配置")
+            raise HTTPException(409, _t("SSH 登录密码尚未配置", lang))
         return {"auth": "password", "password": password}
 
     key_source = str(data.get("key_source", "file")).lower()
@@ -1508,15 +1656,15 @@ def _ssh_credential() -> dict:
     else:
         key_path = Path(str(data.get("key_path", ""))).expanduser()
         if not key_path.is_file():
-            raise HTTPException(409, "SSH 私钥文件不可用")
+            raise HTTPException(409, _t("SSH 私钥文件不可用", lang))
         if key_path.stat().st_size > SSH_KEY_MAX_BYTES:
-            raise HTTPException(413, "SSH 私钥文件过大")
+            raise HTTPException(413, _t("SSH 私钥文件过大", lang))
         try:
             private_key = key_path.read_text(encoding="utf-8")
         except OSError as exc:
-            raise HTTPException(409, "SSH 私钥文件不可读") from exc
+            raise HTTPException(409, _t("SSH 私钥文件不可读", lang)) from exc
     if not private_key:
-        raise HTTPException(409, "SSH 私钥尚未配置")
+        raise HTTPException(409, _t("SSH 私钥尚未配置", lang))
     return {
         "auth": "key",
         "private_key": private_key,
@@ -2020,38 +2168,42 @@ def _load_update_settings() -> dict:
     return settings
 
 
-def _bool_field(body: dict, name: str, current: bool) -> bool:
+def _bool_field(body: dict, name: str, current: bool, lang: str = "zh") -> bool:
     """只接受真布尔值：``"false"`` 是真值字符串，按 ``bool()`` 会变成开启。"""
     if name not in body:
         return current
     value = body[name]
     if not isinstance(value, bool):
-        raise ValueError(f"{name} 必须是布尔值")
+        raise ValueError(_t("{name} 必须是布尔值", lang, name=name))
     return value
 
 
-def _validate_update_settings(body: dict, current: dict) -> dict:
+def _validate_update_settings(body: dict, current: dict, lang: str = "zh") -> dict:
     """校验并合并设置。只写这四个字段，未知字段忽略。"""
     settings = {
-        "enabled": _bool_field(body, "enabled", current["enabled"]),
+        "enabled": _bool_field(body, "enabled", current["enabled"], lang),
         "check_time": current["check_time"],
         "notify_console": _bool_field(
             body,
             "notify_console",
             current["notify_console"],
+            lang,
         ),
         "notify_client": _bool_field(
             body,
             "notify_client",
             current["notify_client"],
+            lang,
         ),
     }
     if "check_time" in body:
         text = str(body.get("check_time") or "").strip()
         if not text:
-            raise ValueError("检查时间不能为空")
+            raise ValueError(_t("检查时间不能为空", lang))
         if _parse_check_time(text) is None:
-            raise ValueError("检查时间必须是 HH:MM 格式，例如 09:00")
+            raise ValueError(
+                _t("检查时间必须是 HH:MM 格式，例如 09:00", lang),
+            )
         settings["check_time"] = text
     return settings
 
@@ -2293,7 +2445,11 @@ def _update_router(plugin_version: str) -> APIRouter:
     async def put_update_settings(request: Request, body: dict):
         _require_update_access(request)
         try:
-            settings = _validate_update_settings(body, _load_update_settings())
+            settings = _validate_update_settings(
+                body,
+                _load_update_settings(),
+                _resolve_lang(request),
+            )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         _atomic_write_json(_update_settings_path(), settings)
@@ -2468,7 +2624,7 @@ class BridgePlugin:
             """
             _require_ssh_access(request)
             try:
-                return _apply_ssh_settings(body)
+                return _apply_ssh_settings(body, _resolve_lang(request))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
 
@@ -2478,7 +2634,10 @@ class BridgePlugin:
             _require_ssh_access(request)
             data = _masked_ssh_settings()
             if not data["configured"]:
-                raise HTTPException(404, "SSH 目标尚未配置")
+                raise HTTPException(
+                    404,
+                    _t("SSH 目标尚未配置", _resolve_lang(request)),
+                )
             return {
                 "host": data["host"],
                 "port": data["port"],
@@ -2502,7 +2661,7 @@ class BridgePlugin:
             """全量替换受信任的连接。条目只含地址或域名。"""
             _require_ssh_access(request)
             try:
-                items = _validate_trusted_addresses(body)
+                items = _validate_trusted_addresses(body, _resolve_lang(request))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             _save_trusted_addresses(items)
@@ -2520,12 +2679,15 @@ class BridgePlugin:
 
         @router.put("/language")
         async def update_language(request: Request, body: dict):
-            """切换 Bridge 界面语言；当前只有简体中文。"""
+            """切换 Bridge 界面语言；保留 Console 语言互不影响。"""
             _require_ssh_access(request)
             raw = body.get("language") if isinstance(body, dict) else None
             language = str(raw or "").strip().lower()
             if language not in _SUPPORTED_LANGUAGES:
-                raise HTTPException(400, "不支持的语言")
+                raise HTTPException(
+                    400,
+                    _t("不支持的语言", _resolve_lang(request)),
+                )
             _save_bridge_language(language)
             return {"language": language}
 
@@ -2537,7 +2699,7 @@ class BridgePlugin:
             """
             _require_ssh_access(request)
             return JSONResponse(
-                _ssh_credential(),
+                _ssh_credential(_resolve_lang(request)),
                 headers={"Cache-Control": "no-store"},
             )
 
@@ -2656,14 +2818,19 @@ class BridgePlugin:
             """签发一枚移动端访问令牌，并给出二维码载荷与图片。
 
             令牌是**凭据**：不回显在列表里，不进日志。二维码等于把这枚令牌画在屏幕上，
-            页面必须提示不要外传。
+            页面必须提示不要外传。名称、别名与反代凭据只进二维码，不落登记表：
+            它们要么属于展示信息，要么本身就是凭据。
+
+            ``token_only`` 为真时只签发令牌：载荷退化为 ``v=1&token=…``，
+            地址、名称、别名与反代凭据一律忽略，摘要里的地址条数为 0。
             """
+            lang = _resolve_lang(request)
             username = _require_pairing_access(request)
             if not _pairing_auth_enabled():
                 # 服务端未启用登录时令牌不会被执行链校验，签了也没有意义。
                 raise HTTPException(409, "Authentication is not enabled")
             try:
-                spec = _validate_pairing_request(body)
+                spec = _validate_pairing_request(body, lang)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
 
@@ -2678,7 +2845,24 @@ class BridgePlugin:
                 token = _create_long_token(username)
             exp, jti = _token_claims(token)
             if not jti:
-                raise HTTPException(500, "服务端生成的令牌缺少 jti，无法登记")
+                raise HTTPException(
+                    500,
+                    _t("服务端生成的令牌缺少 jti，无法登记", lang),
+                )
+
+            # 总长校验放在登记之前：超限的码扫不出来，令牌也不该留在列表里。
+            payload = _pair_payload(
+                spec["addresses"],
+                token,
+                name=spec["name"],
+                aliases=spec["aliases"],
+                basic_user=spec["basic_user"],
+                basic_password=spec["basic_password"],
+                token_only=spec["token_only"],
+            )
+            limit_error = _pairing_payload_limit_error(payload, lang)
+            if limit_error:
+                raise HTTPException(400, limit_error)
 
             now = int(time.time())
             data = _load_pairing()
@@ -2691,12 +2875,13 @@ class BridgePlugin:
             }
             _save_pairing(data)
             logger.info(
-                "pairing token issued jti=%s user=%s label=%s",
+                "pairing token issued jti=%s user=%s label=%s token_only=%s has_credentials=%s",
                 jti,
                 username,
                 spec["label"],
+                spec["token_only"],
+                bool(spec["basic_user"]),
             )
-            payload = _pair_payload(spec["addresses"], token)
             try:
                 image = _pair_qrcode_image(payload)
             except Exception as exc:  # pylint: disable=broad-except
@@ -2711,6 +2896,12 @@ class BridgePlugin:
                     "expires_at": data["items"][jti]["expires_at"],
                     "payload": payload,
                     "qrcode_img": image,
+                    # 摘要：名称与地址条数便于确认生成的到底是什么，密码永不回显。
+                    # 仅令牌模式的 address_count 恒为 0，客户端据此显示「仅令牌」。
+                    "name": spec["name"],
+                    "address_count": len(spec["addresses"]),
+                    "has_credentials": bool(spec["basic_user"]),
+                    "token_only": spec["token_only"],
                 },
                 headers={"Cache-Control": "no-store"},
             )
@@ -2749,7 +2940,10 @@ class BridgePlugin:
             data = _load_pairing()
             item = data["items"].get(jti)
             if not item:
-                raise HTTPException(404, "未找到该令牌")
+                raise HTTPException(
+                    404,
+                    _t("未找到该令牌", _resolve_lang(request)),
+                )
             applied = _core_revoke_jti(jti, int(item.get("expires_at", 0) or 0))
             item["revoked"] = True
             _save_pairing(data)
@@ -2765,7 +2959,12 @@ class BridgePlugin:
             _require_pairing_access(request)
             data = _load_pairing()
             try:
-                label = _rename_pairing_item(data, jti, str(body.get("label", "")))
+                label = _rename_pairing_item(
+                    data,
+                    jti,
+                    str(body.get("label", "")),
+                    _resolve_lang(request),
+                )
             except PairingEditError as exc:
                 raise HTTPException(exc.status, exc.detail) from exc
             _save_pairing(data)
@@ -2780,7 +2979,7 @@ class BridgePlugin:
             _require_pairing_access(request)
             data = _load_pairing()
             try:
-                _delete_pairing_item(data, jti)
+                _delete_pairing_item(data, jti, _resolve_lang(request))
             except PairingEditError as exc:
                 raise HTTPException(exc.status, exc.detail) from exc
             _save_pairing(data)

@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """插件运行时文案。
 
-当前只提供简体中文；新增语言时在 ``TRANSLATIONS`` 里按中文原文登记译文即可，
-不必改调用点。控制台插件面板由前端 ``ui/index.js`` 的同名机制处理。
+提供简体中文与英文两套。译文按功能分节登记，键一律是**中文原文**，调用点只写字面量，
+不必关心当前语言；新增语言时先加进 ``SUPPORTED``，再补一节 ``EN_*`` 同形的词典。
+
+日志（``logger.*``）保持中文不译：它写给排查问题的人看，不面向界面。
 """
 from __future__ import annotations
 
@@ -11,10 +13,117 @@ import os
 from pathlib import Path
 from typing import Any
 
-SUPPORTED = ("zh",)
+SUPPORTED = ("zh", "en")
+
+#: 配对：签发校验、令牌改名与删除。
+EN_PAIRING = {
+    "有效期必须是整数天": "Expiry must be an integer number of days",
+    "有效期只能是 {allowed} 天或 0（长期）": (
+        "Expiry must be {allowed} days, or 0 for a long-lived token"
+    ),
+    "addresses 必须是数组": "addresses must be an array",
+    "地址必须以 http:// 或 https:// 开头": (
+        "Addresses must start with http:// or https://"
+    ),
+    "至少需要一个服务器地址": "At least one server address is required",
+    "地址最多 {limit} 条": "At most {limit} addresses",
+    "服务器名称最多 {limit} 个字符": (
+        "The server name must be at most {limit} characters"
+    ),
+    "别名必须是数组": "aliases must be an array",
+    "别名条数不能多于地址条数": "There cannot be more aliases than addresses",
+    "单条别名最多 {limit} 个字符": "Each alias must be at most {limit} characters",
+    "反向代理账号与密码必须同时填写": (
+        "The reverse proxy account and password must be provided together"
+    ),
+    "反向代理账号最多 {limit} 个字符": (
+        "The reverse proxy account must be at most {limit} characters"
+    ),
+    "反向代理密码最多 {limit} 个字符": (
+        "The reverse proxy password must be at most {limit} characters"
+    ),
+    "配对码过长（{length} 字符，上限 {limit}）：请减少地址条数，或缩短服务器名称与别名": (
+        "Pairing code too long ({length} chars, limit {limit}): "
+        "remove some addresses, or shorten the server name and aliases"
+    ),
+    "标签不能为空": "The label cannot be empty",
+    "未找到该令牌": "Token not found",
+    "已吊销的令牌不能改名": "A revoked token cannot be renamed",
+    "请先吊销再删除": "Revoke the token before deleting it",
+    "服务端生成的令牌缺少 jti，无法登记": (
+        "The server-generated token has no jti, so it cannot be registered"
+    ),
+}
+
+#: SSH 中继：设置校验与凭据下发。
+EN_SSH = {
+    "主机地址不能为空": "The host address cannot be empty",
+    "端口必须是整数": "The port must be an integer",
+    "端口必须在 1–65535 之间": "The port must be between 1 and 65535",
+    "用户名不能为空": "The username cannot be empty",
+    "认证方式只能是密钥或密码": (
+        "The authentication method must be key or password"
+    ),
+    "私钥来源只能是服务端路径或粘贴私钥": (
+        "The key source must be a server path or a pasted key"
+    ),
+    "密钥认证需要填写服务端私钥路径": (
+        "Key authentication requires a private key path on the server"
+    ),
+    "私钥路径不存在或不是文件": (
+        "The private key path does not exist or is not a file"
+    ),
+    "只有「密钥 + 粘贴私钥」方式才需要私钥内容": (
+        "Private key content is only accepted for key authentication with a pasted key"
+    ),
+    "密码认证需要填写登录密码": "Password authentication requires a login password",
+    "粘贴私钥方式需要填写私钥内容": "Pasting a key requires the private key content",
+    "SSH 目标尚未配置": "The SSH target is not configured",
+    "SSH 登录密码尚未配置": "The SSH login password is not configured",
+    "SSH 私钥文件不可用": "The SSH private key file is unavailable",
+    "SSH 私钥文件过大": "The SSH private key file is too large",
+    "SSH 私钥文件不可读": "The SSH private key file is unreadable",
+    "SSH 私钥尚未配置": "The SSH private key is not configured",
+    "SSH 需要登录认证": "SSH requires sign-in",
+    "来源地址不在私有网段；请开启 Web 登录认证，或在 Bridge 设置页添加受信任的连接": (
+        "The source address is not on a private network; enable Web sign-in, "
+        "or add a trusted connection on the Bridge settings page"
+    ),
+}
+
+#: 受信任的连接。
+EN_TRUSTED = {
+    "items 必须是数组": "items must be an array",
+    "每一项必须是对象": "Each item must be an object",
+    "地址不能为空": "The address cannot be empty",
+    "地址重复: {host}": "Duplicate address: {host}",
+}
+
+#: 更新检查设置。
+EN_UPDATE = {
+    "{name} 必须是布尔值": "{name} must be a boolean",
+    "检查时间不能为空": "The check time cannot be empty",
+    "检查时间必须是 HH:MM 格式，例如 09:00": (
+        "The check time must be HH:MM, for example 09:00"
+    ),
+}
+
+#: 语言设置。
+EN_LANGUAGE = {
+    "不支持的语言": "Unsupported language",
+}
 
 #: 语言 -> {中文原文: 译文}。中文留空表示直接使用原文。
-TRANSLATIONS: dict[str, dict[str, str]] = {"zh": {}}
+TRANSLATIONS: dict[str, dict[str, str]] = {
+    "zh": {},
+    "en": {
+        **EN_PAIRING,
+        **EN_SSH,
+        **EN_TRUSTED,
+        **EN_UPDATE,
+        **EN_LANGUAGE,
+    },
+}
 
 
 def _primary_language(value: str | None) -> str | None:

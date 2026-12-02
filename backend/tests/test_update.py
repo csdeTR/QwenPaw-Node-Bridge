@@ -25,7 +25,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 import main  # noqa: E402  pylint: disable=wrong-import-position
 
 PREFIX = "/api/plugins/qwenpaw-node-bridge"
-PLUGIN_VERSION = "0.5.2"
+PLUGIN_VERSION = "1.0.0"
 
 
 class _FakeResponse:
@@ -272,13 +272,13 @@ class VersionCompareTest(unittest.TestCase):
         )
 
     def test_tag_prefix_stripped(self):
-        self.assertEqual(main._release_version({"tag_name": "v0.6.0"}), "0.6.0")
-        self.assertEqual(main._release_version({"tag_name": "0.6.0"}), "0.6.0")
+        self.assertEqual(main._release_version({"tag_name": "v1.1.0"}), "1.1.0")
+        self.assertEqual(main._release_version({"tag_name": "1.1.0"}), "1.1.0")
         self.assertEqual(main._release_version({}), "")
 
     def test_equal_version_is_not_an_update(self):
         self.assertFalse(
-            main._version_key("0.5.1") > main._version_key(PLUGIN_VERSION),
+            main._version_key("0.9.9") > main._version_key(PLUGIN_VERSION),
         )
 
 
@@ -320,8 +320,8 @@ class UpdateCheckTest(unittest.IsolatedAsyncioTestCase):
             response=_FakeResponse(
                 200,
                 {
-                    "tag_name": "v0.6.0",
-                    "html_url": "https://github.com/csdeTR/QwenPaw-Node-Bridge/releases/tag/v0.6.0",
+                    "tag_name": "v1.1.0",
+                    "html_url": "https://github.com/csdeTR/QwenPaw-Node-Bridge/releases/tag/v1.1.0",
                     "draft": False,
                     "prerelease": False,
                 },
@@ -329,8 +329,8 @@ class UpdateCheckTest(unittest.IsolatedAsyncioTestCase):
         )
         state = await main._check_for_update(PLUGIN_VERSION)
         self.assertTrue(state["update_available"])
-        self.assertEqual(state["latest_version"], "0.6.0")
-        self.assertIn("v0.6.0", state["latest_url"])
+        self.assertEqual(state["latest_version"], "1.1.0")
+        self.assertIn("v1.1.0", state["latest_url"])
         self.assertEqual(state["error"], "")
         self.assertGreater(state["checked_at"], 0)
         self.assertEqual(state["last_check_date"], main._local_date_key())
@@ -348,11 +348,11 @@ class UpdateCheckTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_same_version_is_not_an_update(self):
         self._patch_github(
-            response=_FakeResponse(200, {"tag_name": "v0.5.2"}),
+            response=_FakeResponse(200, {"tag_name": "v1.0.0"}),
         )
         state = await main._check_for_update(PLUGIN_VERSION)
         self.assertFalse(state["update_available"])
-        self.assertEqual(state["latest_version"], "0.5.2")
+        self.assertEqual(state["latest_version"], "1.0.0")
         self.assertEqual(state["error"], "")
 
     async def test_failure_keeps_last_success(self):
@@ -361,8 +361,8 @@ class UpdateCheckTest(unittest.IsolatedAsyncioTestCase):
                 _FakeResponse(
                     200,
                     {
-                        "tag_name": "v0.6.0",
-                        "html_url": "https://example.test/v0.6.0",
+                        "tag_name": "v1.1.0",
+                        "html_url": "https://example.test/v1.1.0",
                     },
                 ),
                 _FakeResponse(503),
@@ -376,8 +376,8 @@ class UpdateCheckTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("HTTP 503", failed["error"])
         # 网络抖动不能把「有新版本」抹成「已是最新」。
         self.assertTrue(failed["update_available"])
-        self.assertEqual(failed["latest_version"], "0.6.0")
-        self.assertEqual(failed["latest_url"], "https://example.test/v0.6.0")
+        self.assertEqual(failed["latest_version"], "1.1.0")
+        self.assertEqual(failed["latest_url"], "https://example.test/v1.1.0")
         self.assertGreaterEqual(failed["checked_at"], first["checked_at"])
         self.assertEqual(failed["last_check_date"], main._local_date_key())
 
@@ -415,7 +415,7 @@ class UpdateCheckTest(unittest.IsolatedAsyncioTestCase):
             calls.append(trust_env)
             if trust_env:
                 raise main.httpx.InvalidURL("Invalid port: ':1]'")
-            return _FakeResponse(200, {"tag_name": "v0.6.0"})
+            return _FakeResponse(200, {"tag_name": "v1.1.0"})
 
         with mock.patch.object(main, "_github_get", new=fake_get):
             state = await main._check_for_update(PLUGIN_VERSION)
@@ -579,7 +579,7 @@ class UpdateManifestTest(unittest.TestCase):
         manifest = json.loads(
             (ROOT_DIR / "plugin.json").read_text(encoding="utf-8"),
         )
-        self.assertEqual(manifest["version"], "0.5.2")
+        self.assertEqual(manifest["version"], "1.0.0")
         self.assertIn("update", manifest["meta"]["capabilities"])
         self.assertEqual(
             tuple(manifest["meta"]["capabilities"]),

@@ -7,18 +7,284 @@ const host = window.QwenPaw.host;
 const React = host.React;
 const antd = host.antd;
 
-// 当前只有简体中文；表里留空，以后加英文时按中文原文登记即可。
-const TRANSLATIONS = { zh: {} };
+// 翻译表按功能分节，键一律是**中文原文**，调用点只写字面量。
+// 单文件、无构建步骤，所以译文只能放在本文件顶部；没有相对 import 可用。
+// 新增语言时加一节 EN_* 同形的词典，并在 TRANSLATIONS 里合并。
 
+const EN_COMMON = {
+  "保存": "Save",
+  "取消": "Cancel",
+  "删除": "Delete",
+  "刷新": "Refresh",
+  "添加": "Add",
+  "未知": "Unknown",
+  "读取中…": "Loading…",
+  "未命名": "Untitled",
+  "正在读取设置…": "Loading settings…",
+};
+
+const EN_PAIRING = {
+  "设备配对": "Device pairing",
+  "签发手机端登录用的访问令牌，并显示可直接扫描的二维码。":
+    "Issue an access token for the phone and show a scannable QR code.",
+  "二维码等同于凭据，请勿截图外传。":
+    "The QR code is a credential; do not screenshot or share it.",
+  "令牌在生成时显示一次，关闭后无法再次查看。服务端开启反向代理的 Basic 验证时，令牌会随请求出现在访问日志中。":
+    "The token is shown once and cannot be viewed again. When the server enforces reverse proxy Basic auth, the token appears in access logs with each request.",
+  "反代密码会随二维码一起出现，等同凭据。":
+    "The reverse proxy password is included in the QR code and is a credential.",
+  "有效期": "Validity",
+  "到期后需要重新生成。长期令牌不会自动失效，泄露风险最高。":
+    "Regenerate after expiry. A long-lived token never expires and carries the highest leak risk.",
+  "7 天": "7 days",
+  "30 天": "30 days",
+  "90 天": "90 days",
+  "长期": "Long-lived",
+  "服务器地址": "Server addresses",
+  "第一条为默认地址；未写协议时按 http 处理，公网地址请写 https://。":
+    "The first address is the default; a missing scheme is treated as http, use https:// for public addresses.",
+  "服务器名称（可选）": "Server name (optional)",
+  "将作为 QwenPaw Node 的实例名称，留空则显示地址":
+    "Used as the QwenPaw Node instance name; when empty, the address is shown.",
+  "例如：家庭服务器": "For example: home server",
+  "别名（可选）": "Alias (optional)",
+  "添加地址": "Add address",
+  "地址最多 8 条": "At most 8 addresses",
+  "填入当前 console 地址": "Use current console address",
+  "手机无法访问 localhost 地址，除非通过端口转发":
+    "Phones cannot reach a localhost address unless the port is forwarded",
+  "仍然使用": "Use anyway",
+  "反向代理验证": "Reverse proxy authentication",
+  "仅当 nginx/openresty 开启 Basic 验证时需要填写":
+    "Required only when nginx or openresty enforces Basic authentication",
+  "账号": "Account",
+  "密码": "Password",
+  "密码随二维码一起下发，不会回显，也不会写进日志。":
+    "The password travels in the QR code and is neither shown again nor written to the log.",
+  "开启反向代理验证时，账号与密码都必须填写":
+    "When reverse proxy authentication is enabled, both the account and the password are required",
+  "备注（可选）": "Note (optional)",
+  "只写进登记表，便于以后辨认是哪台设备。":
+    "Stored only in the registry so the device can be recognized later.",
+  "例如：主力手机": "For example: primary phone",
+  "生成配对码": "Generate pairing code",
+  "配对二维码": "Pairing QR code",
+  "二维码图片生成失败，请使用下方令牌。":
+    "Failed to render the QR image; use the token below.",
+  "访问令牌（仅显示一次）": "Access token (shown once)",
+  "复制令牌": "Copy token",
+  "摘要": "Summary",
+  "模式": "Mode",
+  "扫码配对": "Scan to pair",
+  "仅令牌": "Token only",
+  "配对方式": "Pairing mode",
+  "扫码配对会把服务器地址与名称写进二维码；仅令牌只写访问令牌，地址由 App 自行填写。":
+    "Scan to pair writes the server addresses and name into the QR code; token only writes just the access token, and the address is entered in the app.",
+  "名称": "Name",
+  "地址条数": "Addresses",
+  "含反向代理凭据": "Reverse proxy credentials",
+  "是": "Yes",
+  "否": "No",
+  "已签发的令牌": "Issued tokens",
+  "暂无记录。服务端未启用 Web 登录时不会签发令牌。":
+    "No records yet. Tokens are not issued while the server has Web sign-in disabled.",
+  "到期：{date} · 签发：{issued}": "Expires: {date} · Issued: {issued}",
+  " · 已吊销": " · Revoked",
+  "已吊销": "Revoked",
+  "改名": "Rename",
+  "吊销": "Revoke",
+  "至少填写一个服务器地址": "Enter at least one server address",
+  "已吊销该令牌": "Token revoked",
+  "名称已更新": "Name updated",
+  "已删除该条目": "Entry deleted",
+  "令牌已复制": "Token copied",
+  "复制失败，请手动选择文本": "Copy failed; select the text manually",
+  "当前浏览器不支持自动复制，请手动选择文本":
+    "This browser cannot copy automatically; select the text manually",
+};
+
+const EN_SSH = {
+  "SSH 中继": "SSH relay",
+  "配置手机端「Bridge 中继」使用的 SSH 目标。":
+    "Configure the SSH target used by the phone's Bridge relay.",
+  "SSH 设置已保存": "SSH settings saved",
+  "主机地址不能为空": "The host address cannot be empty",
+  "用户名不能为空": "The username cannot be empty",
+  "密钥认证需要填写服务端私钥路径":
+    "Key authentication requires a private key path on the server",
+  "当前页面使用 HTTP": "This page uses HTTP",
+  "私钥与口令会在明文链路上传输。请改用 HTTPS，或只在可信网络内进行配置。":
+    "The private key and passphrase travel over a plaintext link. Use HTTPS, or configure only on a trusted network.",
+  "保存后手机端可经配套插件中继到该目标。敏感内容只在客户端通过域名或非 10/172/192 内网地址访问、可能暴露在公网，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时受限；私有内网地址、同时开启登录认证与 HTTPS 的地址，以及「受信任的连接」中的地址都不设限。":
+    "After saving, the phone can relay to this target through the plugin. Sensitive content is restricted only when the client reaches the server via a domain or an unusual private address (not 10/172/192), the server may be exposed publicly, and Web sign-in plus SSL/HTTPS are both off. Private addresses, addresses with both sign-in and HTTPS, and trusted connections are never restricted.",
+  "主机地址": "Host address",
+  "默认 127.0.0.1；填其它主机即表示允许中继到该主机。":
+    "Defaults to 127.0.0.1; another host means relaying to that host is allowed.",
+  "端口": "Port",
+  "用户名": "Username",
+  "例如 csdetr": "For example csdetr",
+  "认证方式": "Authentication",
+  "密钥": "Key",
+  "私钥来源": "Private key source",
+  "优先使用服务端已有路径，避免在插件目录里多留一份私钥。":
+    "Prefer a path that already exists on the server to avoid keeping another copy of the key in the plugin directory.",
+  "服务端已有路径": "Existing server path",
+  "粘贴私钥": "Paste private key",
+  "私钥路径": "Private key path",
+  "当前私钥已配置；修改路径后保存即生效。":
+    "A private key is configured; changing the path takes effect on save.",
+  "例如 ~/.ssh/id_ed25519": "For example ~/.ssh/id_ed25519",
+  "私钥内容": "Private key content",
+  "留空表示不修改。粘贴方式会以 0600 权限写入插件数据目录。":
+    "Leave blank to keep the current key. Pasted keys are written to the plugin data directory with 0600 permissions.",
+  "私钥口令": "Key passphrase",
+  "当前口令已配置；留空表示不修改。":
+    "A passphrase is configured; leave blank to keep it.",
+  "私钥没有口令时留空。": "Leave blank if the key has no passphrase.",
+  "已配置": "Configured",
+  "未配置": "Not configured",
+  "登录密码": "Login password",
+  "当前密码已配置；留空表示不修改。":
+    "A password is configured; leave blank to keep it.",
+  "保存后不会回显。": "It is never shown again after saving.",
+  "目标已配置：{target}": "Target configured: {target}",
+  "目标尚未配置。": "The target is not configured yet.",
+  "（未填用户名）": "(no username)",
+};
+
+const EN_TRUSTED = {
+  "受信任的连接": "Trusted connections",
+  "与 App 侧配合，决定哪些地址可以下发 SSH 凭据、配对令牌等敏感内容。":
+    "Works with the app to decide which addresses may receive sensitive content such as SSH credentials and pairing tokens.",
+  "读取受信任的连接失败": "Failed to load trusted connections",
+  "保存受信任的连接失败": "Failed to save trusted connections",
+  "受信任的连接已保存": "Trusted connections saved",
+  "地址不能为空": "The address cannot be empty",
+  "该地址已在列表中": "That address is already in the list",
+  "App 与 Bridge 两侧都要添加同一地址":
+    "Add the same address on both the app and the Bridge",
+  "只有客户端通过域名或非常见内网地址（如10/172/192等）访问QwenPaw，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时，敏感下发才会受限。「受信任的连接」应当用于手动授权私有网络环境的地址，而非作为绕过QwenPaw Node安全防护的便利选项。":
+    "Sensitive delivery is restricted only when the client reaches QwenPaw via a domain or an unusual private address (such as 10/172/192) and Web sign-in plus SSL/HTTPS are both off. Trusted connections are meant to authorize addresses in private networks manually, not as a shortcut around QwenPaw Node's protections.",
+  "地址或域名，例如 mynas.easytier.top":
+    "Address or domain, for example mynas.easytier.top",
+  "还没有添加受信任的连接": "No trusted connections yet",
+};
+
+const EN_LOGS = {
+  "插件日志": "Plugin log",
+  "查看设置变更、SSH 连接与修复动作的最近记录；内容已在服务端脱敏。":
+    "Recent settings changes, SSH connections and repair actions; redacted on the server.",
+  "1 小时": "1 hour",
+  "24 小时": "24 hours",
+  "全部": "All",
+  "设置": "Settings",
+  "配对": "Pairing",
+  "浏览器": "Browser",
+  "更新": "Update",
+  "推送": "Push",
+  "其他": "Other",
+  "显示 {visible} / {total} 行": "Showing {visible} / {total} lines",
+  "（已截断）": " (truncated)",
+  "关键词": "Keyword",
+  "当前筛选条件下没有日志。": "No log lines match the current filters.",
+  "暂无日志。": "No log lines yet.",
+};
+
+const EN_UPDATE = {
+  "更新检查设置已保存": "Update check settings saved",
+  "发现新版本 {version}": "New version {version} available",
+  "发现新版本 {version}，": "Version {version} is available, ",
+  "已是最新版本": "Up to date",
+  "已是最新版本（最新 {version}）": "Up to date (latest {version})",
+  "QwenPaw Node Bridge 有新版本 {version}，可在「关于」块查看":
+    "QwenPaw Node Bridge {version} is available; see the About block",
+  "检查时间必须是 HH:MM 格式，例如 09:00":
+    "The check time must be HH:MM, for example 09:00",
+};
+
+const EN_LANGUAGE = {
+  "语言": "Language",
+  "设置 Bridge 设置页与后端提示使用的语言。":
+    "Set the language used by the Bridge settings page and backend messages.",
+  "读取语言设置失败": "Failed to load the language setting",
+  "保存语言设置失败": "Failed to save the language setting",
+  "语言设置已保存": "Language setting saved",
+  "语言只影响 Bridge 自己的提示与设置页，不改变 QwenPaw 控制台的语言。":
+    "The language only affects the Bridge's own messages and settings page, not the QwenPaw console.",
+};
+
+const EN_ABOUT = {
+  "关于": "About",
+  "查看插件与服务端版本，设置每日更新检查。":
+    "Plugin and server versions, plus daily update checks.",
+  "收起": "Collapse",
+  "展开": "Expand",
+  "来自 QwenPaw Node Bridge 的设置。每块设置独立保存，改动不会影响其它块。":
+    "Settings from QwenPaw Node Bridge. Each block saves independently and does not affect the others.",
+  "正在读取版本信息…": "Loading version information…",
+  "上次检查失败": "The last check failed",
+  "插件版本": "Plugin version",
+  "协议版本": "Protocol version",
+  "服务端版本": "Server version",
+  "仓库": "Repository",
+  "最近检查": "Last checked",
+  "检查结果": "Check result",
+  "查看发行说明": "View release notes",
+  "尚未检查": "Not checked yet",
+  "自动检查": "Automatic checks",
+  "每天在下方时间检查一次；服务在该时间之后启动时，当天会补查一次。":
+    "Check once a day at the time below; if the service starts later than that, it catches up once that day.",
+  "每日检查时间": "Daily check time",
+  "24 小时制，格式 HH:MM，例如 09:00。":
+    "24-hour clock, HH:MM, for example 09:00.",
+  "Console 提示": "Console notice",
+  "打开控制台时，若有新版本会弹一次轻提示。":
+    "Show a one-off notice when the console opens and a new version exists.",
+  "QP Node 提示": "QP Node notice",
+  "客户端读取同一份状态，按此开关决定是否提示。":
+    "The app reads the same state and decides by this switch whether to notify.",
+  "检查更新": "Check for updates",
+};
+
+const TRANSLATIONS = {
+  zh: {},
+  en: {
+    ...EN_COMMON,
+    ...EN_PAIRING,
+    ...EN_SSH,
+    ...EN_TRUSTED,
+    ...EN_LOGS,
+    ...EN_UPDATE,
+    ...EN_LANGUAGE,
+    ...EN_ABOUT,
+  },
+};
+
+/** 语言判定：zh* → zh，en* → en，其它回退中文。 */
 function currentLang() {
   const lang = String(window.__qwenpawNodeBridgeLang || "zh").toLowerCase();
-  return lang.startsWith("zh") ? "zh" : "zh";
+  if (lang.startsWith("en")) return "en";
+  return "zh";
 }
 
 function t(text) {
   if (typeof text !== "string" || !text) return text;
   const table = TRANSLATIONS[currentLang()] || {};
   return table[text] || text;
+}
+
+/** 翻译 + 占位替换。拼接文案一律走这里：tf("到期：{date}", { date }) */
+function tf(text, params) {
+  const template = t(text);
+  if (!params || typeof template !== "string") return template;
+  return template.replace(/\{(\w+)\}/g, (match, key) =>
+    Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : match,
+  );
+}
+
+/** 给 antd Select 的 options 过一遍 t()：options 由 antd 直接渲染，不经过 h()。 */
+function tl(options) {
+  return options.map((option) => ({ ...option, label: t(option.label) }));
 }
 
 const LANGUAGE_EVENT = "qwenpaw-node-bridge-language-change";
@@ -43,6 +309,7 @@ const TEXT_PROPS = new Set([
   "okText",
   "cancelText",
   "content",
+  "alt",
 ]);
 
 const h = (type, props, ...children) => {
@@ -219,7 +486,7 @@ function SshSettingsPanel() {
       setPrivateKey("");
       setPassword("");
       setPassphrase("");
-      message.success("SSH 设置已保存");
+      message.success(t("SSH 设置已保存"));
     } catch (err) {
       setError(String(err.message || err));
     } finally {
@@ -381,8 +648,11 @@ function SshSettingsPanel() {
         Text,
         { type: "secondary", style: { display: "block", marginBottom: 12 } },
         configured
-          ? `目标已配置：${form.user || "（未填用户名）"}@${form.host}:${form.port}`
-          : "目标尚未配置。",
+          ? tf("目标已配置：{target}", {
+              target:
+                (form.user || t("（未填用户名）")) + "@" + form.host + ":" + form.port,
+            })
+          : t("目标尚未配置。"),
       ),
       h(
         Button,
@@ -396,30 +666,119 @@ function SshSettingsPanel() {
 /**
  * 设备配对面板。
  *
- * 签发一枚移动端访问令牌并画成二维码。二维码里同时带服务器地址与令牌，
- * 手机扫码即可建立实例。令牌只显示一次，登记表里只有元数据。
+ * 签发一枚移动端访问令牌并画成二维码。二维码里同时带服务器名称、地址与别名、
+ * 可选的反向代理 Basic 凭据与令牌，手机扫码即可建立实例。
+ * 令牌只显示一次；名称、别名与反代凭据只进二维码，不落登记表也不写日志。
  */
+
+/** 单次最多几条地址，与后端 PAIRING_MAX_ADDRESSES 一致。 */
+const PAIRING_MAX_ADDRESSES = 8;
+
+/** 回环主机名。手机连不上它们，除非用户明确知道自己在做端口转发。 */
+const LOOPBACK_HOST = /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|::1)$/i;
+
+/** 取地址里的主机名；未写协议时按 http 解析，解析失败返回空串。 */
+function addressHost(url) {
+  const text = String(url || "").trim();
+  if (!text) return "";
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : "http://" + text;
+  try {
+    return new URL(withScheme).hostname.toLowerCase();
+  } catch (_) {
+    return "";
+  }
+}
+
+function isLoopbackAddress(url) {
+  return LOOPBACK_HOST.test(addressHost(url));
+}
+
 function PairingPanel() {
   const [error, setError] = React.useState("");
   const [issuing, setIssuing] = React.useState(false);
+  // 扫码配对把地址与名称写进二维码；仅令牌只写访问令牌，地址在 App 里填写。
+  const [mode, setMode] = React.useState("scan");
   const [days, setDays] = React.useState(30);
   const [label, setLabel] = React.useState("");
-  const [addressText, setAddressText] = React.useState(
-    typeof window !== "undefined" && window.location ? window.location.origin : "",
-  );
+  const [name, setName] = React.useState("");
+  // 地址不预填当前 console 地址：那是服务端页面自身的地址，手机未必可达。
+  const [rows, setRows] = React.useState([{ url: "", alias: "" }]);
+  const [proxyEnabled, setProxyEnabled] = React.useState(false);
+  const [basicUser, setBasicUser] = React.useState("");
+  const [basicPassword, setBasicPassword] = React.useState("");
   const [issued, setIssued] = React.useState(null);
   const [items, setItems] = React.useState([]);
   const [editing, setEditing] = React.useState(null);
   const [listed, setListed] = React.useState(false);
+  // 已确认过「仍然使用」的回环主机。确认一次即可，不逐条重复打断。
+  const loopbackAcknowledged = React.useRef(new Set());
 
-  function parseAddresses() {
-    return addressText
-      .split(/\s+/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) =>
-        /^[a-z][a-z0-9+.-]*:\/\//i.test(line) ? line : "http://" + line,
-      );
+  const updateRow = (index, patch) => {
+    setRows((current) =>
+      current.map((row, position) => (position === index ? { ...row, ...patch } : row)),
+    );
+  };
+
+  const addRow = (url) => {
+    if (rows.length >= PAIRING_MAX_ADDRESSES) {
+      message.warning(t("地址最多 8 条"));
+      return;
+    }
+    setRows([...rows, { url: url || "", alias: "" }]);
+  };
+
+  const removeRow = (index) => {
+    if (rows.length <= 1) return;
+    setRows(rows.filter((_, position) => position !== index));
+  };
+
+  /** 回环地址确认。返回 false 表示用户放弃，调用方直接中止。 */
+  function confirmLoopback(addresses) {
+    const pending = addresses.filter(
+      (address) =>
+        isLoopbackAddress(address) &&
+        !loopbackAcknowledged.current.has(addressHost(address)),
+    );
+    if (!pending.length) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      antd.Modal.confirm({
+        title: t("手机无法访问 localhost 地址，除非通过端口转发"),
+        content: h(
+          "div",
+          { style: { whiteSpace: "pre-wrap" } },
+          pending.join("\n"),
+        ),
+        okText: t("仍然使用"),
+        cancelText: t("取消"),
+        onOk: () => {
+          pending.forEach((address) => loopbackAcknowledged.current.add(addressHost(address)));
+          resolve(true);
+        },
+        onCancel: () => resolve(false),
+      });
+    });
+  }
+
+  async function fillCurrentAddress() {
+    const origin = typeof window !== "undefined" && window.location ? window.location.origin : "";
+    if (!origin) {
+      message.warning(t("至少填写一个服务器地址"));
+      return;
+    }
+    if (!(await confirmLoopback([origin]))) return;
+    if (rows.some((row) => row.url.trim() === origin)) {
+      message.info(t("该地址已在列表中"));
+      return;
+    }
+    if (!rows.length) {
+      setRows([{ url: origin, alias: "" }]);
+      return;
+    }
+    if (!rows[0].url.trim()) {
+      updateRow(0, { url: origin });
+      return;
+    }
+    addRow(origin);
   }
 
   async function loadList() {
@@ -438,19 +797,42 @@ function PairingPanel() {
 
   async function issue() {
     setError("");
-    const addresses = parseAddresses();
-    if (!addresses.length) {
-      setError("至少填写一个服务器地址");
+    const scanning = mode === "scan";
+    // 空白行不提交；别名与地址一起过滤，位置对得上。仅令牌模式不需要地址。
+    const filled = scanning
+      ? rows
+          .map((row) => ({ url: row.url.trim(), alias: row.alias.trim() }))
+          .filter((row) => row.url)
+          .map((row) => ({
+            url: /^[a-z][a-z0-9+.-]*:\/\//i.test(row.url) ? row.url : "http://" + row.url,
+            alias: row.alias,
+          }))
+      : [];
+    if (scanning && !filled.length) {
+      setError(t("至少填写一个服务器地址"));
       return;
     }
+    if (scanning && proxyEnabled && (!basicUser.trim() || !basicPassword)) {
+      setError(t("开启反向代理验证时，账号与密码都必须填写"));
+      return;
+    }
+    if (scanning && !(await confirmLoopback(filled.map((entry) => entry.url)))) return;
     setIssuing(true);
     try {
       const data = await request(PAIRING_API_PATH, "POST", {
         expires_in_days: days,
-        label: label.trim(),
-        addresses,
+        // 仅令牌模式把备注一并清空：那一栏在界面上已隐藏，不该带出旧值。
+        label: scanning ? label.trim() : "",
+        token_only: !scanning,
+        name: scanning ? name.trim() : "",
+        addresses: filled.map((entry) => entry.url),
+        aliases: filled.map((entry) => entry.alias),
+        basic_user: scanning && proxyEnabled ? basicUser.trim() : "",
+        basic_password: scanning && proxyEnabled ? basicPassword : "",
       });
       setIssued(data);
+      // 密码已经进了二维码，界面上的副本没有必要留着。
+      setBasicPassword("");
       await loadList();
     } catch (err) {
       setError(String(err.message || err));
@@ -463,7 +845,7 @@ function PairingPanel() {
     setError("");
     try {
       await request(PAIRING_API_PATH + "/" + encodeURIComponent(jti) + "/revoke", "POST");
-      message.success("已吊销该令牌");
+      message.success(t("已吊销该令牌"));
       await loadList();
     } catch (err) {
       setError(String(err.message || err));
@@ -474,7 +856,7 @@ function PairingPanel() {
     setError("");
     try {
       await request(PAIRING_API_PATH + "/" + encodeURIComponent(jti), "PATCH", { label });
-      message.success("名称已更新");
+      message.success(t("名称已更新"));
       setEditing(null);
       await loadList();
     } catch (err) {
@@ -486,7 +868,7 @@ function PairingPanel() {
     setError("");
     try {
       await request(PAIRING_API_PATH + "/" + encodeURIComponent(jti), "DELETE");
-      message.success("已删除该条目");
+      message.success(t("已删除该条目"));
       await loadList();
     } catch (err) {
       setError(String(err.message || err));
@@ -497,18 +879,18 @@ function PairingPanel() {
     if (!issued || !issued.token) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(issued.token).then(
-        () => message.success("令牌已复制"),
-        () => setError("复制失败，请手动选择文本"),
+        () => message.success(t("令牌已复制")),
+        () => setError(t("复制失败，请手动选择文本")),
       );
     } else {
-      setError("当前浏览器不支持自动复制，请手动选择文本");
+      setError(t("当前浏览器不支持自动复制，请手动选择文本"));
     }
   }
 
   function expiryText(epochSeconds) {
-    if (!epochSeconds) return "未知";
+    if (!epochSeconds) return t("未知");
     const date = new Date(epochSeconds * 1000);
-    if (Number.isNaN(date.getTime())) return "未知";
+    if (Number.isNaN(date.getTime())) return t("未知");
     const pad = (n) => String(n).padStart(2, "0");
     return (
       date.getFullYear() +
@@ -524,6 +906,8 @@ function PairingPanel() {
   }
 
   const qrValue = issued && issued.payload ? issued.payload : "";
+  // 仅令牌模式隐藏地址、名称、反代与备注：这些字段都不会进配对码。
+  const scanning = mode === "scan";
 
   return h(
     "div",
@@ -536,9 +920,34 @@ function PairingPanel() {
         showIcon: true,
         style: { marginBottom: 16 },
         message: "二维码等同于凭据，请勿截图外传。",
-        description:
-          "令牌在生成时显示一次，关闭后无法再次查看。服务端开启反向代理的 Basic 验证时，令牌会随请求出现在访问日志中。",
+        description: h(
+          "div",
+          null,
+          h(
+            "div",
+            null,
+            "令牌在生成时显示一次，关闭后无法再次查看。服务端开启反向代理的 Basic 验证时，令牌会随请求出现在访问日志中。",
+          ),
+          h("div", null, "反代密码会随二维码一起出现，等同凭据。"),
+        ),
       },
+    ),
+    h(
+      Field,
+      {
+        label: "配对方式",
+        hint: "扫码配对会把服务器地址与名称写进二维码；仅令牌只写访问令牌，地址由 App 自行填写。",
+      },
+      h(
+        Radio.Group,
+        {
+          value: mode,
+          onChange: (event) => setMode(event.target.value),
+          optionType: "button",
+        },
+        h(Radio.Button, { value: "scan" }, "扫码配对"),
+        h(Radio.Button, { value: "token" }, "仅令牌"),
+      ),
     ),
     h(
       Field,
@@ -556,26 +965,121 @@ function PairingPanel() {
         h(Radio.Button, { value: 0 }, "长期"),
       ),
     ),
-    h(
-      Field,
-      { label: "服务器地址", hint: "一行一个，第一条为默认地址。未写协议时按 http 处理；公网地址请写 https://。" },
-      h(Input.TextArea, {
-        rows: 2,
-        value: addressText,
-        onChange: (event) => setAddressText(event.target.value),
-        placeholder: "http://192.168.1.10:8088",
-      }),
-    ),
-    h(
-      Field,
-      { label: "用途说明（可选）", hint: "只写进登记表，便于以后辨认是哪台设备。" },
-      h(Input, {
-        value: label,
-        maxLength: 64,
-        onChange: (event) => setLabel(event.target.value),
-        placeholder: "例如：主力手机",
-      }),
-    ),
+    scanning
+      ? h(
+          Field,
+          {
+            label: "服务器名称（可选）",
+            hint: "将作为 QwenPaw Node 的实例名称，留空则显示地址",
+          },
+          h(Input, {
+            value: name,
+            maxLength: 64,
+            placeholder: "例如：家庭服务器",
+            onChange: (event) => setName(event.target.value),
+          }),
+        )
+      : null,
+    scanning
+      ? h(
+          Field,
+          {
+            label: "服务器地址",
+            hint: "第一条为默认地址；未写协议时按 http 处理，公网地址请写 https://。",
+          },
+          h(
+            Space,
+            { direction: "vertical", size: 8, style: { width: "100%" } },
+            ...rows.map((row, index) =>
+              h(
+                "div",
+                { key: index, style: { display: "flex", gap: 8, alignItems: "center" } },
+                h(Input, {
+                  value: row.url,
+                  placeholder: "http://192.168.1.10:8088",
+                  onChange: (event) => updateRow(index, { url: event.target.value }),
+                }),
+                h(Input, {
+                  value: row.alias,
+                  maxLength: 64,
+                  placeholder: "别名（可选）",
+                  style: { width: 168 },
+                  onChange: (event) => updateRow(index, { alias: event.target.value }),
+                }),
+                h(
+                  Button,
+                  {
+                    danger: true,
+                    disabled: rows.length <= 1,
+                    onClick: () => removeRow(index),
+                  },
+                  "删除",
+                ),
+              ),
+            ),
+            h(
+              Space,
+              { wrap: true },
+              h(Button, { onClick: () => addRow("") }, "添加地址"),
+              h(Button, { onClick: fillCurrentAddress }, "填入当前 console 地址"),
+            ),
+          ),
+        )
+      : null,
+    scanning
+      ? h(
+          Field,
+          {
+            label: "反向代理验证",
+            hint: "仅当 nginx/openresty 开启 Basic 验证时需要填写",
+          },
+          h(Switch, {
+            checked: proxyEnabled,
+            onChange: (checked) => setProxyEnabled(Boolean(checked)),
+          }),
+        )
+      : null,
+    scanning && proxyEnabled
+      ? h(
+          "div",
+          null,
+          h(
+            Field,
+            { label: "账号" },
+            h(Input, {
+              value: basicUser,
+              maxLength: 128,
+              autoComplete: "off",
+              onChange: (event) => setBasicUser(event.target.value),
+            }),
+          ),
+          h(
+            Field,
+            {
+              label: "密码",
+              hint: "密码随二维码一起下发，不会回显，也不会写进日志。",
+            },
+            h(Input.Password, {
+              value: basicPassword,
+              maxLength: 128,
+              autoComplete: "new-password",
+              onChange: (event) => setBasicPassword(event.target.value),
+            }),
+          ),
+        )
+      : null,
+    scanning
+      ? h(
+          Field,
+          { label: "备注（可选）", hint: "只写进登记表，便于以后辨认是哪台设备。" },
+          h(Input, {
+            value: label,
+            maxLength: 64,
+            onChange: (event) => setLabel(event.target.value),
+            placeholder: "例如：主力手机",
+          }),
+        )
+      : null,
     h(Button, { type: "primary", loading: issuing, onClick: issue }, "生成配对码"),
     issued
       ? h(
@@ -591,6 +1095,24 @@ function PairingPanel() {
                   src: "data:image/png;base64," + issued.qrcode_img,
                 })
               : h(Text, { type: "secondary" }, "二维码图片生成失败，请使用下方令牌。"),
+          h(
+            "div",
+            { style: { marginTop: 12 } },
+            h("div", { style: { fontWeight: 500, marginBottom: 6 } }, "摘要"),
+            issued.token_only
+              ? h(AboutRow, { label: "模式" }, t("仅令牌"))
+              : h(
+                  "div",
+                  null,
+                  h(AboutRow, { label: "名称" }, issued.name || t("未命名")),
+                  h(AboutRow, { label: "地址条数" }, String(issued.address_count || 0)),
+                  h(
+                    AboutRow,
+                    { label: "含反向代理凭据" },
+                    issued.has_credentials ? t("是") : t("否"),
+                  ),
+                ),
+          ),
           h(
             Text,
             { type: "secondary", style: { display: "block", margin: "12px 0 6px" } },
@@ -641,11 +1163,10 @@ function PairingPanel() {
                 h(
                   Text,
                   { type: "secondary", style: { fontSize: 12 } },
-                  "到期：" +
-                    expiryText(item.expires_at) +
-                    " · 签发：" +
-                    expiryText(item.issued_at) +
-                    (item.revoked ? " · 已吊销" : ""),
+                  tf("到期：{date} · 签发：{issued}", {
+                    date: expiryText(item.expires_at),
+                    issued: expiryText(item.issued_at),
+                  }) + (item.revoked ? t(" · 已吊销") : ""),
                 ),
               ),
               editing && editing.jti === item.jti
@@ -820,12 +1341,10 @@ function LogsPanel() {
       h(
         Text,
         { type: "secondary", style: { fontSize: 12 } },
-        "显示 " +
-          visible.length +
-          " / " +
-          lines.length +
-          " 行" +
-          (truncated ? "（已截断）" : ""),
+        tf("显示 {visible} / {total} 行", {
+          visible: visible.length,
+          total: lines.length,
+        }) + (truncated ? t("（已截断）") : ""),
       ),
     ),
     h(
@@ -841,14 +1360,14 @@ function LogsPanel() {
       h(Select, {
         size: "small",
         value: rangeHours,
-        options: LOG_RANGE_OPTIONS,
+        options: tl(LOG_RANGE_OPTIONS),
         style: { width: 120 },
         onChange: (value) => setRangeHours(value),
       }),
       h(Select, {
         size: "small",
         value: category,
-        options: LOG_CATEGORY_OPTIONS,
+        options: tl(LOG_CATEGORY_OPTIONS),
         style: { width: 120 },
         onChange: (value) => setCategory(value),
       }),
@@ -895,9 +1414,9 @@ function LogsPanel() {
 let updateNoticeShown = false;
 
 function formatEpochText(epochSeconds) {
-  if (!epochSeconds) return "尚未检查";
+  if (!epochSeconds) return t("尚未检查");
   const date = new Date(epochSeconds * 1000);
-  if (Number.isNaN(date.getTime())) return "尚未检查";
+  if (Number.isNaN(date.getTime())) return t("尚未检查");
   const pad = (n) => String(n).padStart(2, "0");
   return (
     date.getFullYear() +
@@ -968,7 +1487,7 @@ function AboutPanel() {
   async function save() {
     setError("");
     if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(form.check_time.trim())) {
-      setError("检查时间必须是 HH:MM 格式，例如 09:00");
+      setError(t("检查时间必须是 HH:MM 格式，例如 09:00"));
       return;
     }
     setSaving(true);
@@ -979,7 +1498,7 @@ function AboutPanel() {
         notify_console: form.notify_console,
         notify_client: form.notify_client,
       });
-      message.success("更新检查设置已保存");
+      message.success(t("更新检查设置已保存"));
       await load();
     } catch (err) {
       setError(String(err.message || err));
@@ -995,9 +1514,9 @@ function AboutPanel() {
       const data = await request(UPDATE_CHECK_PATH, "POST");
       setStatus(data);
       if (data.update_available) {
-        message.success("发现新版本 " + (data.latest_version || ""));
+        message.success(tf("发现新版本 {version}", { version: data.latest_version || "" }));
       } else {
-        message.info("已是最新版本");
+        message.info(t("已是最新版本"));
       }
     } catch (err) {
       // 先刷新状态（服务端已把错误写进 state），再显示本次请求的错误：
@@ -1015,12 +1534,12 @@ function AboutPanel() {
   }
 
   const resultText = () => {
-    if (!status) return "未知";
+    if (!status) return t("未知");
     if (status.update_available) {
       return h(
         "span",
         null,
-        "发现新版本 " + (status.latest_version || "") + "，",
+        tf("发现新版本 {version}，", { version: status.latest_version || "" }),
         h(
           "a",
           {
@@ -1033,9 +1552,11 @@ function AboutPanel() {
       );
     }
     if (status.latest_version) {
-      return "已是最新版本（最新 " + status.latest_version + "）";
+      return tf("已是最新版本（最新 {version}）", {
+        version: status.latest_version,
+      });
     }
-    return status.checked_at ? "已是最新版本" : "尚未检查";
+    return status.checked_at ? t("已是最新版本") : t("尚未检查");
   };
 
   return h(
@@ -1150,7 +1671,7 @@ function TrustedAddressesPanel() {
     setLoading(true);
     request(TRUSTED_ADDRESSES_PATH, "GET")
       .then((data) => setItems(Array.isArray(data.items) ? data.items : []))
-      .catch((error) => message.error(error.message || "读取受信任的连接失败"))
+      .catch((error) => message.error(error.message || t("读取受信任的连接失败")))
       .finally(() => setLoading(false));
   }, []);
 
@@ -1163,10 +1684,10 @@ function TrustedAddressesPanel() {
     try {
       const data = await request(TRUSTED_ADDRESSES_PATH, "PUT", { items: next });
       setItems(Array.isArray(data.items) ? data.items : next);
-      message.success("受信任的连接已保存");
+      message.success(t("受信任的连接已保存"));
       return true;
     } catch (error) {
-      message.error(error.message || "保存受信任的连接失败");
+      message.error(error.message || t("保存受信任的连接失败"));
       return false;
     } finally {
       setSaving(false);
@@ -1176,12 +1697,12 @@ function TrustedAddressesPanel() {
   const add = async () => {
     const hostValue = hostInput.trim();
     if (!hostValue) {
-      message.warning("地址不能为空");
+      message.warning(t("地址不能为空"));
       return;
     }
     const key = hostValue.toLowerCase();
     if (items.some((item) => item.host === key)) {
-      message.warning("该地址已在列表中");
+      message.warning(t("该地址已在列表中"));
       return;
     }
     if (await persist([...items, { host: hostValue }])) {
@@ -1202,7 +1723,7 @@ function TrustedAddressesPanel() {
       style: { marginBottom: 16 },
       message: "App 与 Bridge 两侧都要添加同一地址",
       description:
-        "只有客户端通过域名或非常见内网地址（如10/172/192等）访问QwenPaw，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时，敏感下发才会受限。「受信任的连接」应当用于手动授权的私有网络地址，而非作为绕过QwenPaw Node安全防护的便利选项。",
+        "只有客户端通过域名或非常见内网地址（如10/172/192等）访问QwenPaw，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时，敏感下发才会受限。「受信任的连接」应当用于手动授权私有网络环境的地址，而非作为绕过QwenPaw Node安全防护的便利选项。",
     }),
     h(
       Space,
@@ -1252,12 +1773,12 @@ function TrustedAddressesPanel() {
   );
 }
 
-/** 语言：当前只有简体中文，保存后立即按新语言重渲染。 */
+/** 语言：保存后立即按新语言重渲染；可选值来自后端 GET /language。 */
 function LanguagePanel() {
   const [language, setLanguage] = React.useState(
     String(window.__qwenpawNodeBridgeLang || "zh"),
   );
-  const [supported, setSupported] = React.useState(["zh"]);
+  const [supported, setSupported] = React.useState(["zh", "en"]);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
 
@@ -1269,7 +1790,7 @@ function LanguagePanel() {
           setSupported(data.supported.map(String));
         }
       })
-      .catch((error) => message.error(error.message || "读取语言设置失败"))
+      .catch((error) => message.error(error.message || t("读取语言设置失败")))
       .finally(() => setLoading(false));
   }, []);
 
@@ -1280,9 +1801,9 @@ function LanguagePanel() {
       const applied = String((data && data.language) || next);
       setLanguage(applied);
       applyLanguage(applied);
-      message.success("语言设置已保存");
+      message.success(t("语言设置已保存"));
     } catch (error) {
-      message.error(error.message || "保存语言设置失败");
+      message.error(error.message || t("保存语言设置失败"));
     } finally {
       setSaving(false);
     }
@@ -1302,9 +1823,10 @@ function LanguagePanel() {
       disabled: saving,
       style: { width: 220 },
       onChange: save,
+      // 显示名用各语言自己的写法（zh 显示「简体中文」，en 显示 English），不做互译。
       options: supported.map((code) => ({
         value: code,
-        label: { zh: "简体中文" }[code] || code,
+        label: { zh: "简体中文", en: "English" }[code] || code,
       })),
     }),
   );
@@ -1376,9 +1898,9 @@ function BridgeSettingsPage() {
         if (updateNoticeShown) return;
         updateNoticeShown = true;
         message.info(
-          "QwenPaw Node Bridge 有新版本 " +
-            (status.latest_version || "") +
-            "，可在「关于」块查看",
+          tf("QwenPaw Node Bridge 有新版本 {version}，可在「关于」块查看", {
+            version: status.latest_version || "",
+          }),
         );
       })
       .catch(() => {

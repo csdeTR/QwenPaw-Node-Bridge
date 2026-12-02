@@ -21,8 +21,72 @@
 | v0.5.0 | `GET /browser/logs`、`POST /browser/repair`、`GET /logs`；`GET /update/status`、`GET/PUT /update/settings`、`POST /update/check`（随客户端 0.7.3 完成） | `browser`、`update` |
 | v0.5.1 | `GET/PUT /trusted-addresses`；`GET /ssh/settings` 与 `GET /ssh/config` 加访问校验；移除受信头；无新增 capability | 同上 |
 | v0.5.2 | 受信任地址统一为「受信任的连接」且只按 Host 匹配；`GET/PUT /language`；无新增 capability | 同上 |
+| v1.0.0 | 配对码追加 `name`/`alias`/`buser`/`bpass` 可选键与 1800 字符总长上限；配对页支持「扫码配对」与「仅令牌」两种方式；中英双语 | `pairing_v2` |
 
 **客户端只按 `capabilities` 里的名字开关功能，不比对版本号**，`plugin_version`只用于展示与排查。字段改名不改变 `capabilities`，但会破坏旧客户端的解析，发版说明必须写明。
+
+## v1.0.0：配对码扩展与中英双语
+
+新增能力 `pairing_v2`，`protocol_version` 仍为 1。改动集中在配对页、配对码与文案层。
+
+`pairing_v2` 只表达一件事：配对端支持服务器名称、别名、反代凭据与「仅令牌」模式。客户端看到这个名字才显示配对页的二选一；老版本插件没有它，客户端应只提供完整扫码配对。
+
+### 配对码新字段
+
+键序固定，`v` 恒为 1，新键全部可选：
+
+```
+qwenpaw-node://pair?v=1&name=<pct>&addr=<pct>&addr=<pct>&alias=<pct>&alias=<pct>&buser=<pct>&bpass=<pct>&token=<pct>
+```
+
+文档样例（与 `backend/tests/test_pairing.py` 的字面量一致，供客户端对照）：
+
+```
+qwenpaw-node://pair?v=1&name=%E5%AE%B6%E5%BA%AD%E6%9C%8D%E5%8A%A1%E5%99%A8&addr=http%3A%2F%2F10.10.0.211%3A8088&addr=https%3A%2F%2Fa.example.com%3A8443&alias=%E5%B1%80%E5%9F%9F%E7%BD%91&alias=&buser=proxy&bpass=s3cret&token=eyJzdWIiOiJkZW1vIn0.c2ln
+```
+
+| 键 | 说明 |
+| --- | --- |
+| `name` | 服务器名称，可选，最多 64 字符 |
+| `addr` | 每条地址一个，1 到 8 条 |
+| `alias` | 与 `addr` 同数量、同序按位置配对；没有别名也输出空值 `alias=` |
+| `buser` / `bpass` | 实例级反向代理 Basic 凭据，必须成对，各最多 128 字符，只在两者都非空时输出 |
+| `token` | 最后，访问令牌 |
+
+- **总长上限 1800 字符。** QR 码 error=M 的容量约 2331 字符；超限在登记令牌之前返回 400，提示减少地址条数或缩短名称与别名。
+- **兼容。** 旧客户端忽略未知键，`v=1` 照常通过；旧码（没有新键）新客户端也仍能解析，键序 `v` → `addr` → `token` 未变。
+- **不落盘。** 登记表与日志都不存名称、别名与反代凭据，日志只记 `has_credentials=true`；密码永不回显。
+
+### 仅令牌模式
+
+签发请求新增可选字段 `token_only`（布尔，缺省 `false`）。为 `true` 时配对码退化为只带令牌的形态：
+
+```
+qwenpaw-node://pair?v=1&token=<pct>
+```
+
+| 字段 | 完整模式 | 仅令牌模式 |
+| --- | --- | --- |
+| `addresses` | 必填，1–8 条 | 允许为空；传了也忽略 |
+| `aliases`、`name`、`basic_user`、`basic_password` | 按上文校验 | 一律忽略，不校验也不报错 |
+| 响应 `address_count` | 实际条数 | 0 |
+| 响应 `has_credentials` | 是否含反代凭据 | `false` |
+
+- 响应新增 `token_only` 字段，客户端据此把摘要显示为「仅令牌」。
+- `token_only` 只接受真布尔值：`"false"` 是真值字符串，按 `bool()` 会误判为开启，因此直接拒绝。
+- 登记表仍只存 jti、用户名、签发与到期时间、是否已吊销；两种模式都不落敏感内容。
+- 总长上限不变，仅令牌载荷远低于 1800 字符。
+
+### 配对页
+
+顶部先选「扫码配对」或「仅令牌」。扫码配对时地址改为行编辑：每行「地址 + 别名 + 删除」，底部「添加地址」（最多 8 条）与「填入当前 console 地址」；地址不再预填当前 console 地址，那个地址是服务端页面自身的，手机未必可达。地址主机是 `localhost`、`127.0.0.x` 或 `::1` 时先弹确认，说明手机无法访问回环地址，除非通过端口转发。另有「服务器名称」与「反向代理验证」开关（仅当 nginx/openresty 开启 Basic 验证时需要填写，账号与密码都必填）。仅令牌模式隐藏名称、地址、别名、反代与备注，只保留有效期。生成后显示二维码、一次性令牌与摘要：完整模式为名称、地址条数、是否含反代凭据，仅令牌模式只有「仅令牌」。
+
+### 中英双语
+
+- 后端 `GET /language` 的 `supported` 变为 `["zh","en"]`；解析顺序不变：Bridge 语言 → `?lang` → `Accept-Language` → Console 语言 → 中文。
+- Console 面板是单文件、无构建步骤，译文按功能分节写在 `ui/index.js` 顶部（`EN_COMMON`、`EN_PAIRING`、`EN_SSH`、`EN_TRUSTED`、`EN_LOGS`、`EN_UPDATE`、`EN_LANGUAGE`、`EN_ABOUT`），键为中文原文；拼接文案用 `tf()`，Select 选项用 `tl()` 过一遍翻译（AntD 的 options 不经过 `h()`）。
+- 后端把配对校验、令牌改名/删除、SSH 设置、受信任地址与更新设置的用户可见报错接入 `t()`；日志保持中文不译。
+- 静态检查在 `backend/tests/test_ui_i18n.py`：`message.*` 首参不得是中文字面量，各分节非空，英文键必须是代码里真实存在的中文原文。
 
 ## v0.2.0 / v0.3.0：导入转发与离线推送
 
@@ -65,9 +129,9 @@ curl -s http://127.0.0.1:8088/api/plugins/qwenpaw-node-bridge/info
 ```
 
 ```json
-{"plugin_version":"0.5.2","protocol_version":1,
+{"plugin_version":"1.0.0","protocol_version":1,
  "server_version":"2.2.2.post1",
- "capabilities":["info","search","sse","portability","push","ssh","pairing","browser","update"]}
+ "capabilities":["info","search","sse","portability","push","ssh","pairing","browser","update","pairing_v2"]}
 ```
 
 三点判据：未安装时该路径返回 404；返回 401 只说明服务端开了登录而请求没带 token，**不能**据此判断插件不存在；插件加载需要数秒，安装后立刻请求可能仍是 404，等十秒再试。
@@ -101,11 +165,11 @@ curl -s http://127.0.0.1:8088/api/plugins/qwenpaw-node-bridge/info
 - **只填地址或域名。** 表单不再要求来源网段；已有条目中的 `source_cidr` 仍可读取，但不参与匹配。
 - **匹配规则。** 未开启 Web 登录认证时，请求 Host 命中条目即放行；私有/回环/CGNAT 来源原本就放行。受信任的连接表示「我确认这个地址或域名是私有的」，不是密码学认证。
 - **限制说明。** 只有客户端通过域名或非常见内网地址访问、可能暴露在公网，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时才受限；常见内网地址、同时开启登录认证与 HTTPS 的地址，以及受信任的连接都不受限。
-- **语言设置。** 新增 `GET/PUT /language` 与 Console「语言」块，当前只有简体中文。语言保存在 `bridge_settings.json`（0600），与 Console 语言分开存储；后端文案按 Bridge 语言 → `?lang` → `Accept-Language` → Console 语言 → 中文 解析。
+- **语言设置。** 新增 `GET/PUT /language` 与 Console「语言」块，当前只有简体中文。语言保存在 `bridge_settings.json`（0600），与 Console 语言分开存储；后端文案按 Bridge 语言 → `?lang` → `Accept-Language` → Console 语言 → 中文 解析。v1.0.0 起增加英文，见上文。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/language` | 返回 `{"language":"zh","supported":["zh"]}` |
+| GET | `/language` | 返回 `{"language":"zh","supported":["zh","en"]}`（v1.0.0 起含 `en`） |
 | PUT | `/language` | 只接受 `supported` 中的值，否则 400 |
 
 ## v0.5.1：来源网段、受信任地址与国际化
@@ -273,7 +337,9 @@ curl -s http://127.0.0.1:8088/api/plugins/qwenpaw-node-bridge/info
   接口回 `immediate: false`，本地记录仍标记吊销，令牌到期自然失效。因此依赖核心 ≥ 2.2.2。
 - 服务端未启用 Web 登录时签发回 409，列表返回空——此时令牌不被校验，签了也没有意义。
 - 配对码格式 `qwenpaw-node://pair?v=1&addr=…&token=…`，与客户端 `PairQr` 对应，
-  样例与约定见客户端 `docs/protocol.md` 第 37 节。
+  样例与约定见客户端 `docs/protocol.md` 第 37 节。v1.0.0 起在同一格式上追加可选的
+  `name`、`alias`、`buser`/`bpass`，并另有只带令牌的 `v=1&token=…` 形态，
+  见上文 v1.0.0 一节。
 
 ## v0.4.2：设置页分块与菜单图标
 
