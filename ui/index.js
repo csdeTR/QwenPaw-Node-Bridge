@@ -78,8 +78,10 @@ const EN_PAIRING = {
   "扫码配对": "Scan to pair",
   "仅令牌": "Token only",
   "配对方式": "Pairing mode",
-  "扫码配对会把服务器地址与名称写进二维码；仅令牌只写访问令牌，地址由 App 自行填写。":
-    "Scan to pair writes the server addresses and name into the QR code; token only writes just the access token, and the address is entered in the app.",
+  "扫码配对：在该页面设置连接信息，生成配对码时作为附加数据写入配对二维码，扫码时可一键填入":
+    "Scan to pair: set the connection details on this page; they are written into the pairing QR code and filled in with one scan.",
+  "仅令牌：二维码仅包含访问令牌，适合手动填写数据或更新访问令牌时使用":
+    "Token only: the QR code contains just the access token, for entering details manually or updating a token.",
   "名称": "Name",
   "地址条数": "Addresses",
   "含反向代理凭据": "Reverse proxy credentials",
@@ -821,8 +823,7 @@ function PairingPanel() {
     try {
       const data = await request(PAIRING_API_PATH, "POST", {
         expires_in_days: days,
-        // 仅令牌模式把备注一并清空：那一栏在界面上已隐藏，不该带出旧值。
-        label: scanning ? label.trim() : "",
+        label: label.trim(),
         token_only: !scanning,
         name: scanning ? name.trim() : "",
         addresses: filled.map((entry) => entry.url),
@@ -936,7 +937,12 @@ function PairingPanel() {
       Field,
       {
         label: "配对方式",
-        hint: "扫码配对会把服务器地址与名称写进二维码；仅令牌只写访问令牌，地址由 App 自行填写。",
+        hint: h(
+          "div",
+          null,
+          h("div", null, t("扫码配对：在该页面设置连接信息，生成配对码时作为附加数据写入配对二维码，扫码时可一键填入")),
+          h("div", null, t("仅令牌：二维码仅包含访问令牌，适合手动填写数据或更新访问令牌时使用")),
+        ),
       },
       h(
         Radio.Group,
@@ -1068,18 +1074,16 @@ function PairingPanel() {
           ),
         )
       : null,
-    scanning
-      ? h(
-          Field,
-          { label: "备注（可选）", hint: "只写进登记表，便于以后辨认是哪台设备。" },
-          h(Input, {
-            value: label,
-            maxLength: 64,
-            onChange: (event) => setLabel(event.target.value),
-            placeholder: "例如：主力手机",
-          }),
-        )
-      : null,
+    h(
+      Field,
+      { label: "备注（可选）", hint: "只写进登记表，便于以后辨认是哪台设备。" },
+      h(Input, {
+        value: label,
+        maxLength: 64,
+        onChange: (event) => setLabel(event.target.value),
+        placeholder: "例如：主力手机",
+      }),
+    ),
     h(Button, { type: "primary", loading: issuing, onClick: issue }, "生成配对码"),
     issued
       ? h(
