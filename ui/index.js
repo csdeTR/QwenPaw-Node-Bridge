@@ -165,8 +165,8 @@ const EN_TRUSTED = {
   "该地址已在列表中": "That address is already in the list",
   "App 与 Bridge 两侧都要添加同一地址":
     "Add the same address on both the app and the Bridge",
-  "只有客户端通过域名或非常见内网地址（如10/172/192等）访问QwenPaw，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时，敏感下发才会受限。「受信任的连接」应当用于手动授权私有网络环境的地址，而非作为绕过QwenPaw Node安全防护的便利选项。":
-    "Sensitive delivery is restricted only when the client reaches QwenPaw via a domain or an unusual private address (such as 10/172/192) and Web sign-in plus SSL/HTTPS are both off. Trusted connections are meant to authorize addresses in private networks manually, not as a shortcut around QwenPaw Node's protections.",
+  "敏感下发是否受限取决于访问方式：开启「Web 登录认证」时，只有携带有效令牌的请求才能通过；未开启认证时，来自私有、回环或组网网段的请求可通过，请求 Host 命中「受信任的连接」的地址也可通过。其余来自公网或无法确认来源的请求会被限制。「受信任的连接」应当用于手动授权私有网络环境的地址，而非作为绕过 QwenPaw Node 安全防护的便利选项。":
+    "Sensitive delivery depends only on how the client connects: with Web sign-in enabled, only requests carrying a valid token are allowed; with sign-in disabled, requests from private, loopback or overlay networks are allowed, as are requests whose Host matches a trusted connection. All other requests from the public internet or from unverifiable sources are restricted. Trusted connections are meant to authorize addresses in private networks manually, not as a shortcut around QwenPaw Node's protections.",
   "地址或域名，例如 mynas.easytier.top":
     "Address or domain, for example mynas.easytier.top",
   "还没有添加受信任的连接": "No trusted connections yet",
@@ -1727,7 +1727,7 @@ function TrustedAddressesPanel() {
       style: { marginBottom: 16 },
       message: "App 与 Bridge 两侧都要添加同一地址",
       description:
-        "只有客户端通过域名或非常见内网地址（如10/172/192等）访问QwenPaw，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时，敏感下发才会受限。「受信任的连接」应当用于手动授权私有网络环境的地址，而非作为绕过QwenPaw Node安全防护的便利选项。",
+        "敏感下发是否受限取决于访问方式：开启「Web 登录认证」时，只有携带有效令牌的请求才能通过；未开启认证时，来自私有、回环或组网网段的请求可通过，请求 Host 命中「受信任的连接」的地址也可通过。其余来自公网或无法确认来源的请求会被限制。「受信任的连接」应当用于手动授权私有网络环境的地址，而非作为绕过 QwenPaw Node 安全防护的便利选项。",
     }),
     h(
       Space,
