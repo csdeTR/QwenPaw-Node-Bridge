@@ -138,6 +138,98 @@ class PairingTest(unittest.TestCase):
         ]
         self.assertEqual(prefix + "?" + "&".join(kept), old_format)
 
+    # ---- 隧道载荷 ----
+    #
+    # 有隧道时键序变成 v → name → addr → alias → ai → tun → buser/bpass → token。
+    # ai 是直连条目在整体列表中的位置，tun 是竖线分隔的七段；隧道不输出 addr，
+    # 旧客户端于是只看到直连地址。
+
+    def test_payload_with_tunnel_keeps_key_order(self):
+        payload = main._pair_payload(
+            ["http://10.10.0.211:8088"],
+            "t0k",
+            aliases=["局域网"],
+            tunnels=[
+                {
+                    "index": 1,
+                    "host": "10.10.0.211",
+                    "port": 2222,
+                    "user": "csdetr",
+                    "auth": "key",
+                    "needs_pass": True,
+                    "label": "跳板",
+                },
+            ],
+        )
+        self.assertEqual(
+            payload,
+            "qwenpaw-node://pair?v=1"
+            "&addr=http%3A%2F%2F10.10.0.211%3A8088"
+            "&alias=%E5%B1%80%E5%9F%9F%E7%BD%91"
+            "&ai=0"
+            "&tun=1%7C10.10.0.211%7C2222%7Ccsdetr%7Ckey%7C1%7C%E8%B7%B3%E6%9D%BF"
+            "&tpass="
+            "&token=t0k",
+        )
+
+    def test_payload_without_tunnels_omits_tunnel_keys(self):
+        # 没有隧道时 ai、tun 与 tpass 一律不出现：旧码逐字不变，只是多了可选键的缺席。
+        payload = main._pair_payload(["http://a:1"], "t")
+        self.assertNotIn("ai=", payload)
+        self.assertNotIn("tun=", payload)
+        self.assertNotIn("tpass=", payload)
+
+    def test_direct_indexes_skip_tunnel_slots(self):
+        payload = main._pair_payload(
+            ["http://a:1", "http://b:2"],
+            "t",
+            tunnels=[
+                {
+                    "index": 0,
+                    "host": "h",
+                    "port": 22,
+                    "user": "u",
+                    "auth": "key",
+                    "needs_pass": False,
+                    "label": "",
+                },
+                {
+                    "index": 2,
+                    "host": "h2",
+                    "port": 22,
+                    "user": "u",
+                    "auth": "password",
+                    "needs_pass": False,
+                    "label": "",
+                },
+            ],
+        )
+        # 整体列表是 隧道、直连、隧道、直连 四条：隧道占 0 与 2，直连落在 1 与 3。
+        self.assertEqual(payload.count("addr="), 2)
+        self.assertEqual(payload.count("ai="), 2)
+        self.assertEqual(payload.count("tpass="), 2)
+        self.assertIn("&ai=1&ai=3&tun=", payload)
+
+    def test_tunnel_only_payload_has_no_address(self):
+        payload = main._pair_payload(
+            [],
+            "t",
+            tunnels=[
+                {
+                    "index": 0,
+                    "host": "h",
+                    "port": 22,
+                    "user": "u",
+                    "auth": "key",
+                    "needs_pass": False,
+                    "label": "",
+                },
+            ],
+        )
+        self.assertNotIn("addr=", payload)
+        self.assertNotIn("ai=", payload)
+        self.assertIn("&tun=0%7Ch%7C22%7Cu%7Ckey%7C0%7C&tpass=&token=t", payload)
+
     # ---- 请求校验 ----
 
     def test_expiry_days_whitelist(self):
@@ -308,6 +400,262 @@ class PairingTest(unittest.TestCase):
         self.assertIn(str(main.PAIRING_PAYLOAD_MAX), error)
         self.assertIn("地址", error)  # 给出可操作建议
         self.assertEqual("", main._pairing_payload_limit_error("qwenpaw-node://pair?v=1&token=t"))
+
+    # ---- 隧道校验 ----
+
+    def test_tunnels_are_normalized(self):
+        spec = main._validate_pairing_request(
+            {
+                "expires_in_days": 7,
+                "addresses": ["http://a:1"],
+                "tunnels": [
+                    {
+                        "index": 1,
+                        "host": " 10.10.0.211 ",
+                        "user": " csdetr ",
+                        "auth": "KEY",
+                        "label": " 跳板 ",
+                    },
+                ],
+            },
+        )
+        self.assertEqual(
+            [
+                {
+                    "index": 1,
+                    "host": "10.10.0.211",
+                    "port": 22,
+                    "user": "csdetr",
+                    "auth": "key",
+                    "needs_pass": False,
+                    "label": "跳板",
+                    "password": "",
+                },
+            ],
+            spec["tunnels"],
+        )
+        self.assertEqual(["http://a:1"], spec["addresses"])
+
+    def test_password_tunnel_requires_password(self):
+        with self.assertRaises(ValueError) as ctx:
+            main._validate_pairing_request(
+                {
+                    "expires_in_days": 7,
+                    "addresses": ["http://a:1"],
+                    "tunnels": [
+                        {
+                            "index": 1,
+                            "host": "h",
+                            "user": "u",
+                            "auth": "password",
+                        },
+                    ],
+                },
+            )
+        self.assertIn("隧道密码", str(ctx.exception))
+
+    def test_password_tunnel_preserves_spaces(self):
+        spec = main._validate_pairing_request(
+            {
+                "expires_in_days": 7,
+                "addresses": ["http://a:1"],
+                "tunnels": [
+                    {
+                        "index": 1,
+                        "host": "h",
+                        "user": "u",
+                        "auth": "password",
+                        "password": " p@ss ",
+                    },
+                ],
+            },
+        )
+        self.assertEqual(" p@ss ", spec["tunnels"][0]["password"])
+        payload = main._pair_payload(
+            ["http://a:1"],
+            "t",
+            tunnels=spec["tunnels"],
+        )
+        self.assertIn("&tpass=%20p%40ss%20", payload)
+
+    def test_tpass_follows_tun_order(self):
+        payload = main._pair_payload(
+            [],
+            "t",
+            tunnels=[
+                {"index": 0, "host": "h1", "user": "u1", "auth": "key"},
+                {
+                    "index": 1,
+                    "host": "h2",
+                    "user": "u2",
+                    "auth": "password",
+                    "password": "s3cret",
+                },
+            ],
+        )
+        self.assertLess(payload.index("&tun="), payload.index("&tpass="))
+        self.assertIn("&tpass=&tpass=s3cret", payload)
+
+    def test_key_tunnel_drops_password(self):
+        spec = main._validate_pairing_request(
+            {
+                "expires_in_days": 7,
+                "addresses": ["http://a:1"],
+                "tunnels": [
+                    {
+                        "index": 1,
+                        "host": "h",
+                        "user": "u",
+                        "auth": "key",
+                        "password": "ignored",
+                    },
+                ],
+            },
+        )
+        self.assertEqual("", spec["tunnels"][0]["password"])
+
+    def test_old_request_without_tunnels_is_unchanged(self):
+        spec = main._validate_pairing_request(
+            {"expires_in_days": 7, "addresses": ["http://a:1"]},
+        )
+        self.assertEqual([], spec["tunnels"])
+
+    def test_tunnel_only_request_is_allowed(self):
+        spec = main._validate_pairing_request(
+            {
+                "expires_in_days": 7,
+                "addresses": [],
+                "tunnels": [{"index": 0, "host": "h", "user": "u"}],
+            },
+        )
+        self.assertEqual([], spec["addresses"])
+        self.assertEqual(1, len(spec["tunnels"]))
+        # 一条直连、一条隧道都没有时仍然报错。
+        with self.assertRaises(ValueError):
+            main._validate_pairing_request(
+                {"expires_in_days": 7, "addresses": [], "tunnels": []},
+            )
+
+    def test_tunnels_must_be_array_and_objects(self):
+        base = {"expires_in_days": 7, "addresses": ["http://a:1"]}
+        with self.assertRaises(ValueError):
+            main._validate_pairing_request({**base, "tunnels": "x"})
+        with self.assertRaises(ValueError):
+            main._validate_pairing_request({**base, "tunnels": ["x"]})
+
+    def test_tunnel_count_capped(self):
+        tunnels = [{"index": i, "host": f"h{i}", "user": "u"} for i in range(4)]
+        with self.assertRaises(ValueError):
+            main._validate_pairing_request(
+                {"expires_in_days": 7, "addresses": [], "tunnels": tunnels},
+            )
+
+    def test_addresses_and_tunnels_share_the_cap(self):
+        addresses = [f"http://10.0.0.{i}:8088" for i in range(1, 8)]  # 7 条
+        tunnels = [{"index": 7, "host": "h", "user": "u"}]
+        spec = main._validate_pairing_request(
+            {"expires_in_days": 7, "addresses": addresses, "tunnels": tunnels},
+        )
+        self.assertEqual(8, len(spec["addresses"]) + len(spec["tunnels"]))
+        with self.assertRaises(ValueError):
+            main._validate_pairing_request(
+                {
+                    "expires_in_days": 7,
+                    "addresses": addresses,
+                    "tunnels": tunnels + [{"index": 8, "host": "h2", "user": "u"}],
+                },
+            )
+
+    def test_tunnel_requires_host_and_user(self):
+        base = {"expires_in_days": 7, "addresses": ["http://a:1"]}
+        for tunnel in (
+            {"index": 1, "host": "", "user": "u"},
+            {"index": 1, "host": "h", "user": "  "},
+        ):
+            with self.assertRaises(ValueError):
+                main._validate_pairing_request({**base, "tunnels": [tunnel]})
+
+    def test_tunnel_field_limits(self):
+        base = {"expires_in_days": 7, "addresses": ["http://a:1"]}
+        for tunnel in (
+            {"index": 1, "host": "h" * (main.PAIRING_TUNNEL_HOST_MAX + 1), "user": "u"},
+            {"index": 1, "host": "h", "user": "u" * (main.PAIRING_TUNNEL_USER_MAX + 1)},
+            {"index": 1, "host": "h|u", "user": "u"},
+            {"index": 1, "host": "h", "user": "u", "port": 0},
+            {"index": 1, "host": "h", "user": "u", "port": 65536},
+            {"index": 1, "host": "h", "user": "u", "port": "x"},
+            {"index": 1, "host": "h", "user": "u", "auth": "agent"},
+            {"index": 1, "host": "h", "user": "u", "label": "长" * (main.PAIRING_ALIAS_MAX + 1)},
+            {"index": 1, "host": "h", "user": "u", "needs_pass": "1"},
+        ):
+            with self.assertRaises(ValueError):
+                main._validate_pairing_request({**base, "tunnels": [tunnel]})
+
+    def test_tunnel_index_must_be_unique_and_inside_list(self):
+        base = {"expires_in_days": 7, "addresses": ["http://a:1"]}
+        with self.assertRaises(ValueError):
+            main._validate_pairing_request(
+                {**base, "tunnels": [{"index": 2, "host": "h", "user": "u"}]},
+            )
+        with self.assertRaises(ValueError):
+            main._validate_pairing_request(
+                {
+                    **base,
+                    "tunnels": [
+                        {"index": 1, "host": "h", "user": "u"},
+                        {"index": 1, "host": "h2", "user": "u"},
+                    ],
+                },
+            )
+
+    def test_payload_limit_counts_tunnels(self):
+        # 隧道也占 1800 字符的预算：上限没被放宽，超限时同样返回可操作提示。
+        tunnels = [
+            {
+                "index": 1,
+                "host": "h" * main.PAIRING_TUNNEL_HOST_MAX,
+                "port": 22,
+                "user": "u" * main.PAIRING_TUNNEL_USER_MAX,
+                "auth": "password",
+                "needs_pass": True,
+                "label": "长" * main.PAIRING_ALIAS_MAX,
+            },
+            {
+                "index": 2,
+                "host": "h" * main.PAIRING_TUNNEL_HOST_MAX,
+                "port": 22,
+                "user": "u" * main.PAIRING_TUNNEL_USER_MAX,
+                "auth": "key",
+                "needs_pass": False,
+                "label": "长" * main.PAIRING_ALIAS_MAX,
+            },
+        ]
+        payload = main._pair_payload(
+            [f"https://host{i}.example.com:8088/path" for i in range(1, 7)],
+            "t" * 300,
+            tunnels=tunnels,
+        )
+        self.assertGreater(len(payload), main.PAIRING_PAYLOAD_MAX)
+        error = main._pairing_payload_limit_error(payload)
+        self.assertIn(str(main.PAIRING_PAYLOAD_MAX), error)
+        self.assertIn("隧道", error)
+        # 常规规模（5 条直连 + 1 条短隧道）仍在预算内。
+        lean = main._pair_payload(
+            [f"http://10.0.0.{i}:8088" for i in range(1, 6)],
+            "t" * 40,
+            tunnels=[
+                {
+                    "index": 5,
+                    "host": "h",
+                    "port": 22,
+                    "user": "u",
+                    "auth": "key",
+                    "needs_pass": False,
+                    "label": "",
+                },
+            ],
+        )
+        self.assertEqual("", main._pairing_payload_limit_error(lean))
 
     # ---- 仅令牌模式 ----
     #
@@ -630,6 +978,15 @@ class PairingCapabilityTest(unittest.TestCase):
             tuple(manifest["meta"]["capabilities"]),
             tuple(main.CAPABILITIES),
         )
+
+    def test_pairing_v3_is_declared_without_raising_version(self):
+        # 隧道只是追加能力：码内 v 与 protocol_version 都仍是 1。
+        manifest = json.loads(
+            (ROOT_DIR / "plugin.json").read_text(encoding="utf-8"),
+        )
+        self.assertIn("pairing_v3", manifest["meta"]["capabilities"])
+        self.assertIn("pairing_v3", main.CAPABILITIES)
+        self.assertEqual(1, main.PAIR_URI_VERSION)
 
     def test_protocol_version_is_unchanged(self):
         self.assertEqual(1, main.PROTOCOL_VERSION)

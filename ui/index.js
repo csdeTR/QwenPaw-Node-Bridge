@@ -31,8 +31,8 @@ const EN_PAIRING = {
     "The QR code is a credential; do not screenshot or share it.",
   "令牌在生成时显示一次，关闭后无法再次查看。服务端开启反向代理的 Basic 验证时，令牌会随请求出现在访问日志中。":
     "The token is shown once and cannot be viewed again. When the server enforces reverse proxy Basic auth, the token appears in access logs with each request.",
-  "反代密码会随二维码一起出现，等同凭据。":
-    "The reverse proxy password is included in the QR code and is a credential.",
+  "反代密码与隧道密码会随二维码一起出现，等同凭据。":
+    "The reverse proxy password and tunnel password are included in the QR code and are credentials.",
   "有效期": "Validity",
   "到期后需要重新生成。长期令牌不会自动失效，泄露风险最高。":
     "Regenerate after expiry. A long-lived token never expires and carries the highest leak risk.",
@@ -50,6 +50,22 @@ const EN_PAIRING = {
   "别名（可选）": "Alias (optional)",
   "添加地址": "Add address",
   "地址最多 8 条": "At most 8 addresses",
+  "直连": "Direct",
+  "SSH 隧道": "SSH tunnel",
+  "添加隧道": "Add tunnel",
+  "隧道最多 3 条": "At most 3 tunnels",
+  "隧道主机地址，例如 10.10.0.211":
+    "Tunnel host, for example 10.10.0.211",
+  "至少填写一个直连地址或 SSH 隧道":
+    "Enter at least one direct address or SSH tunnel",
+  "隧道主机地址与用户名都必须填写":
+    "Both the tunnel host and the username are required",
+  "密码认证的隧道需要填写登录密码":
+    "Password-authenticated tunnels require a login password",
+  "私钥不会写进二维码，扫码后由手机选择本机私钥。":
+    "Private keys are never written into the QR code; the phone selects a local key after scanning.",
+  "隧道标签（可选）": "Tunnel label (optional)",
+  "隧道条数": "Tunnels",
   "填入当前 console 地址": "Use current console address",
   "手机无法访问 localhost 地址，除非通过端口转发":
     "Phones cannot reach a localhost address unless the port is forwarded",
@@ -669,12 +685,30 @@ function SshSettingsPanel() {
  * 设备配对面板。
  *
  * 签发一枚移动端访问令牌并画成二维码。二维码里同时带服务器名称、地址与别名、
- * 可选的反向代理 Basic 凭据与令牌，手机扫码即可建立实例。
+ * 可选的反向代理 Basic 凭据与令牌，手机扫码即可建立实例。地址行可以是直连地址，
+ * 也可以是 SSH 隧道（最多 3 条）：直连写 url，隧道只写主机、端口、用户名与认证
+ * 方式，私钥与口令**不进二维码**，由手机端自行选择本机私钥。
  * 令牌只显示一次；名称、别名与反代凭据只进二维码，不落登记表也不写日志。
  */
 
 /** 单次最多几条地址，与后端 PAIRING_MAX_ADDRESSES 一致。 */
 const PAIRING_MAX_ADDRESSES = 8;
+
+/** 单次最多几条 SSH 隧道，与后端 PAIRING_MAX_TUNNELS 一致。 */
+const PAIRING_MAX_TUNNELS = 3;
+
+/** 一条直连地址行的初始值。隧道行只在切换到「SSH 隧道」后补齐其余字段。 */
+const EMPTY_PAIR_ROW = {
+  kind: "direct",
+  url: "",
+  alias: "",
+  sshHost: "",
+  sshPort: 22,
+  sshUser: "",
+  sshAuth: "key",
+  sshLabel: "",
+  sshPass: "",
+};
 
 /** 回环主机名。手机连不上它们，除非用户明确知道自己在做端口转发。 */
 const LOOPBACK_HOST = /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|::1)$/i;
@@ -704,7 +738,8 @@ function PairingPanel() {
   const [label, setLabel] = React.useState("");
   const [name, setName] = React.useState("");
   // 地址不预填当前 console 地址：那是服务端页面自身的地址，手机未必可达。
-  const [rows, setRows] = React.useState([{ url: "", alias: "" }]);
+  // 每行可以是直连地址，也可以是 SSH 隧道；两者按行序混排进二维码。
+  const [rows, setRows] = React.useState([{ ...EMPTY_PAIR_ROW }]);
   const [proxyEnabled, setProxyEnabled] = React.useState(false);
   const [basicUser, setBasicUser] = React.useState("");
   const [basicPassword, setBasicPassword] = React.useState("");
@@ -726,7 +761,33 @@ function PairingPanel() {
       message.warning(t("地址最多 8 条"));
       return;
     }
-    setRows([...rows, { url: url || "", alias: "" }]);
+    setRows([...rows, { ...EMPTY_PAIR_ROW, url: url || "" }]);
+  };
+
+  const addTunnelRow = () => {
+    if (rows.length >= PAIRING_MAX_ADDRESSES) {
+      message.warning(t("地址最多 8 条"));
+      return;
+    }
+    if (rows.filter((row) => row.kind === "ssh").length >= PAIRING_MAX_TUNNELS) {
+      message.warning(t("隧道最多 3 条"));
+      return;
+    }
+    setRows([...rows, { ...EMPTY_PAIR_ROW, kind: "ssh" }]);
+  };
+
+  /** 切换某行的类型。隧道条数有上限，超出的切换直接拦下，不丢已填字段。 */
+  const changeKind = (index, kind) => {
+    const row = rows[index];
+    if (!row || row.kind === kind) return;
+    if (
+      kind === "ssh" &&
+      rows.filter((item) => item.kind === "ssh").length >= PAIRING_MAX_TUNNELS
+    ) {
+      message.warning(t("隧道最多 3 条"));
+      return;
+    }
+    updateRow(index, { kind });
   };
 
   const removeRow = (index) => {
@@ -768,15 +829,15 @@ function PairingPanel() {
       return;
     }
     if (!(await confirmLoopback([origin]))) return;
-    if (rows.some((row) => row.url.trim() === origin)) {
+    if (rows.some((row) => row.kind === "direct" && row.url.trim() === origin)) {
       message.info(t("该地址已在列表中"));
       return;
     }
     if (!rows.length) {
-      setRows([{ url: origin, alias: "" }]);
+      setRows([{ ...EMPTY_PAIR_ROW, url: origin }]);
       return;
     }
-    if (!rows[0].url.trim()) {
+    if (rows[0].kind === "direct" && !rows[0].url.trim()) {
       updateRow(0, { url: origin });
       return;
     }
@@ -800,25 +861,76 @@ function PairingPanel() {
   async function issue() {
     setError("");
     const scanning = mode === "scan";
-    // 空白行不提交；别名与地址一起过滤，位置对得上。仅令牌模式不需要地址。
+    // 空白行不提交：直连行按 url 判空，隧道行按 host 与 user 判空。
+    // 直连与隧道按行序混排，`index` 是这一行在整体列表中的位置。
     const filled = scanning
       ? rows
-          .map((row) => ({ url: row.url.trim(), alias: row.alias.trim() }))
-          .filter((row) => row.url)
-          .map((row) => ({
-            url: /^[a-z][a-z0-9+.-]*:\/\//i.test(row.url) ? row.url : "http://" + row.url,
-            alias: row.alias,
-          }))
+          .map((row) =>
+            row.kind === "ssh"
+              ? {
+                  kind: "ssh",
+                  host: row.sshHost.trim(),
+                  port: Number(row.sshPort) || 22,
+                  user: row.sshUser.trim(),
+                  auth: row.sshAuth,
+                  label: row.sshAuth === "key" ? row.sshLabel.trim() : "",
+                  password: row.sshAuth === "password" ? row.sshPass : "",
+                }
+              : {
+                  kind: "direct",
+                  url: row.url.trim()
+                    ? /^[a-z][a-z0-9+.-]*:\/\//i.test(row.url.trim())
+                      ? row.url.trim()
+                      : "http://" + row.url.trim()
+                    : "",
+                  alias: row.alias.trim(),
+                },
+          )
+          .filter((entry) =>
+            entry.kind === "ssh" ? entry.host || entry.user : entry.url,
+          )
       : [];
     if (scanning && !filled.length) {
-      setError(t("至少填写一个服务器地址"));
+      setError(t("至少填写一个直连地址或 SSH 隧道"));
       return;
     }
+    if (filled.some((entry) => entry.kind === "ssh" && (!entry.host || !entry.user))) {
+      setError(t("隧道主机地址与用户名都必须填写"));
+      return;
+    }
+    if (
+      filled.some(
+        (entry) =>
+          entry.kind === "ssh" &&
+          entry.auth === "password" &&
+          !String(entry.password || "").trim(),
+      )
+    ) {
+      setError(t("密码认证的隧道需要填写登录密码"));
+      return;
+    }
+    const directEntries = [];
+    const tunnelEntries = [];
+    filled.forEach((entry, index) => {
+      if (entry.kind === "ssh") {
+        tunnelEntries.push({
+          index,
+          host: entry.host,
+          port: entry.port,
+          user: entry.user,
+          auth: entry.auth,
+          label: entry.label,
+          password: entry.password,
+        });
+      } else {
+        directEntries.push(entry);
+      }
+    });
     if (scanning && proxyEnabled && (!basicUser.trim() || !basicPassword)) {
       setError(t("开启反向代理验证时，账号与密码都必须填写"));
       return;
     }
-    if (scanning && !(await confirmLoopback(filled.map((entry) => entry.url)))) return;
+    if (scanning && !(await confirmLoopback(directEntries.map((entry) => entry.url)))) return;
     setIssuing(true);
     try {
       const data = await request(PAIRING_API_PATH, "POST", {
@@ -826,14 +938,20 @@ function PairingPanel() {
         label: label.trim(),
         token_only: !scanning,
         name: scanning ? name.trim() : "",
-        addresses: filled.map((entry) => entry.url),
-        aliases: filled.map((entry) => entry.alias),
+        addresses: directEntries.map((entry) => entry.url),
+        aliases: directEntries.map((entry) => entry.alias),
+        tunnels: tunnelEntries,
         basic_user: scanning && proxyEnabled ? basicUser.trim() : "",
         basic_password: scanning && proxyEnabled ? basicPassword : "",
       });
       setIssued(data);
       // 密码已经进了二维码，界面上的副本没有必要留着。
       setBasicPassword("");
+      setRows((current) =>
+        current.map((row) =>
+          row.kind === "ssh" ? { ...row, sshPass: "" } : row,
+        ),
+      );
       await loadList();
     } catch (err) {
       setError(String(err.message || err));
@@ -929,7 +1047,7 @@ function PairingPanel() {
             null,
             "令牌在生成时显示一次，关闭后无法再次查看。服务端开启反向代理的 Basic 验证时，令牌会随请求出现在访问日志中。",
           ),
-          h("div", null, "反代密码会随二维码一起出现，等同凭据。"),
+          h("div", null, "反代密码与隧道密码会随二维码一起出现，等同凭据。"),
         ),
       },
     ),
@@ -999,35 +1117,128 @@ function PairingPanel() {
             ...rows.map((row, index) =>
               h(
                 "div",
-                { key: index, style: { display: "flex", gap: 8, alignItems: "center" } },
-                h(Input, {
-                  value: row.url,
-                  placeholder: "http://192.168.1.10:8088",
-                  onChange: (event) => updateRow(index, { url: event.target.value }),
-                }),
-                h(Input, {
-                  value: row.alias,
-                  maxLength: 64,
-                  placeholder: "别名（可选）",
-                  style: { width: 168 },
-                  onChange: (event) => updateRow(index, { alias: event.target.value }),
-                }),
-                h(
-                  Button,
-                  {
-                    danger: true,
-                    disabled: rows.length <= 1,
-                    onClick: () => removeRow(index),
+                {
+                  key: index,
+                  style: {
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    padding: "8px 0",
+                    borderBottom: "1px solid rgba(0,0,0,0.06)",
                   },
-                  "删除",
+                },
+                h(
+                  "div",
+                  { style: { display: "flex", gap: 8, alignItems: "center" } },
+                  h(
+                    Radio.Group,
+                    {
+                      size: "small",
+                      value: row.kind,
+                      optionType: "button",
+                      onChange: (event) => changeKind(index, event.target.value),
+                    },
+                    h(Radio.Button, { value: "direct" }, "直连"),
+                    h(Radio.Button, { value: "ssh" }, "SSH 隧道"),
+                  ),
+                  h("div", { style: { flex: 1 } }),
+                  h(
+                    Button,
+                    {
+                      danger: true,
+                      size: "small",
+                      disabled: rows.length <= 1,
+                      onClick: () => removeRow(index),
+                    },
+                    "删除",
+                  ),
                 ),
+                row.kind === "ssh"
+                  ? h(
+                      Space,
+                      { wrap: true, size: 8 },
+                      h(Input, {
+                        value: row.sshHost,
+                        placeholder: "隧道主机地址，例如 10.10.0.211",
+                        style: { width: 260 },
+                        onChange: (event) =>
+                          updateRow(index, { sshHost: event.target.value }),
+                      }),
+                      h(InputNumber, {
+                        min: 1,
+                        max: 65535,
+                        value: row.sshPort,
+                        style: { width: 110 },
+                        onChange: (value) => updateRow(index, { sshPort: value || 22 }),
+                      }),
+                      h(Input, {
+                        value: row.sshUser,
+                        placeholder: "用户名",
+                        style: { width: 150 },
+                        onChange: (event) =>
+                          updateRow(index, { sshUser: event.target.value }),
+                      }),
+                      h(
+                        Radio.Group,
+                        {
+                          size: "small",
+                          value: row.sshAuth,
+                          onChange: (event) =>
+                            updateRow(index, { sshAuth: event.target.value }),
+                        },
+                        h(Radio.Button, { value: "key" }, "密钥"),
+                        h(Radio.Button, { value: "password" }, "密码"),
+                      ),
+                      row.sshAuth === "password"
+                        ? h(Input.Password, {
+                            value: row.sshPass,
+                            maxLength: 128,
+                            autoComplete: "new-password",
+                            placeholder: "密码",
+                            style: { width: 180 },
+                            onChange: (event) =>
+                              updateRow(index, { sshPass: event.target.value }),
+                          })
+                        : h(Input, {
+                            value: row.sshLabel,
+                            maxLength: 64,
+                            placeholder: "隧道标签（可选）",
+                            style: { width: 180 },
+                            onChange: (event) =>
+                              updateRow(index, { sshLabel: event.target.value }),
+                          }),
+                    )
+                  : h(
+                      Space,
+                      { wrap: true, size: 8 },
+                      h(Input, {
+                        value: row.url,
+                        placeholder: "http://192.168.1.10:8088",
+                        style: { width: 300 },
+                        onChange: (event) => updateRow(index, { url: event.target.value }),
+                      }),
+                      h(Input, {
+                        value: row.alias,
+                        maxLength: 64,
+                        placeholder: "别名（可选）",
+                        style: { width: 180 },
+                        onChange: (event) =>
+                          updateRow(index, { alias: event.target.value }),
+                      }),
+                    ),
               ),
             ),
             h(
               Space,
               { wrap: true },
               h(Button, { onClick: () => addRow("") }, "添加地址"),
+              h(Button, { onClick: addTunnelRow }, "添加隧道"),
               h(Button, { onClick: fillCurrentAddress }, "填入当前 console 地址"),
+            ),
+            h(
+              Text,
+              { type: "secondary", style: { display: "block", marginTop: 6, fontSize: 12 } },
+              "私钥不会写进二维码，扫码后由手机选择本机私钥。",
             ),
           ),
         )
@@ -1110,6 +1321,7 @@ function PairingPanel() {
                   null,
                   h(AboutRow, { label: "名称" }, issued.name || t("未命名")),
                   h(AboutRow, { label: "地址条数" }, String(issued.address_count || 0)),
+                  h(AboutRow, { label: "隧道条数" }, String(issued.tunnel_count || 0)),
                   h(
                     AboutRow,
                     { label: "含反向代理凭据" },

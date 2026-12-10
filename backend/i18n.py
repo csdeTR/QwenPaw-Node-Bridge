@@ -42,9 +42,43 @@ EN_PAIRING = {
     "反向代理密码最多 {limit} 个字符": (
         "The reverse proxy password must be at most {limit} characters"
     ),
-    "配对码过长（{length} 字符，上限 {limit}）：请减少地址条数，或缩短服务器名称与别名": (
+    "配对码过长（{length} 字符，上限 {limit}）：请减少地址或隧道条数，或缩短名称、别名、隧道标签与隧道密码": (
         "Pairing code too long ({length} chars, limit {limit}): "
-        "remove some addresses, or shorten the server name and aliases"
+        "remove some addresses or tunnels, or shorten names, aliases, tunnel labels and tunnel passwords"
+    ),
+    "tunnels 必须是数组": "tunnels must be an array",
+    "隧道最多 {limit} 条": "At most {limit} tunnels",
+    "每条隧道必须是对象": "Each tunnel must be an object",
+    "隧道主机地址不能为空": "The tunnel host address cannot be empty",
+    "隧道主机地址最多 {limit} 个字符": (
+        "The tunnel host address must be at most {limit} characters"
+    ),
+    "隧道主机地址不能包含竖线": (
+        "The tunnel host address cannot contain a vertical bar"
+    ),
+    "隧道端口必须是整数": "The tunnel port must be an integer",
+    "隧道端口必须在 1–65535 之间": "The tunnel port must be between 1 and 65535",
+    "隧道用户名不能为空": "The tunnel username cannot be empty",
+    "隧道用户名最多 {limit} 个字符": (
+        "The tunnel username must be at most {limit} characters"
+    ),
+    "隧道认证方式只能是密钥或密码": (
+        "The tunnel authentication method must be key or password"
+    ),
+    "隧道标签最多 {limit} 个字符": (
+        "The tunnel label must be at most {limit} characters"
+    ),
+    "密码认证需要填写隧道密码": (
+        "Password-authenticated tunnels require a login password"
+    ),
+    "隧道密码最多 {limit} 个字符": (
+        "The tunnel password must be at most {limit} characters"
+    ),
+    "隧道位置必须是整数": "The tunnel position must be an integer",
+    "隧道位置超出地址列表范围": "The tunnel position is outside the address list",
+    "隧道位置不能重复": "The tunnel positions must be unique",
+    "地址与隧道合计最多 {limit} 条": (
+        "At most {limit} addresses and tunnels combined"
     ),
     "标签不能为空": "The label cannot be empty",
     "未找到该令牌": "Token not found",

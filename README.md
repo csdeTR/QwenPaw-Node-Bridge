@@ -22,8 +22,20 @@
 | v0.5.1 | `GET/PUT /trusted-addresses`；`GET /ssh/settings` 与 `GET /ssh/config` 加访问校验；移除受信头；无新增 capability | 同上 |
 | v0.5.2 | 受信任地址统一为「受信任的连接」且只按 Host 匹配；`GET/PUT /language`；无新增 capability | 同上 |
 | v1.0.0 | 配对码追加 `name`/`alias`/`buser`/`bpass` 可选键与 1800 字符总长上限；配对页支持「扫码配对」与「仅令牌」两种方式；中英双语 | `pairing_v2` |
+| v1.0.1 | 配对码新增 `pairing_v3`：地址行可混排直连与 SSH 隧道（`ai`/`tun`，隧道最多 3 条），密码认证隧道的登录密码经 `tpass` 随码下发；配对页的 SSH 行在密码认证时改为密码输入，隧道密码必填 | `pairing_v2`、`pairing_v3` |
 
 **客户端只按 `capabilities` 里的名字开关功能，不比对版本号**，`plugin_version`只用于展示与排查。字段改名不改变 `capabilities`，但会破坏旧客户端的解析，发版说明必须写明。
+
+## v1.0.1：SSH 隧道与隧道密码
+
+新增能力 `pairing_v3`，`protocol_version` 与码内 `v` 仍为 1。改动集中在配对码拼装、配对页的 SSH 行与文案层。
+
+`pairing_v3` 追加地址级 SSH 隧道：地址行可选直连或隧道，直连输出 `addr` 与位置 `ai`，隧道只输出 `tun`（位置、host、port、user、auth、needs_pass、label），不输出 `addr`；密码认证的登录密码另用 `tpass` 下发（与 `tun` 同序，密钥认证为空值占位）。隧道最多 3 条，与直连合计最多 8 条；私钥不进二维码，手机端选择本机私钥；隧道密码等同凭据，二维码不得截图外传。
+
+- **配对页。** SSH 行的认证方式选择「密码」时，右侧输入框改为密码框并必填；「隧道标签」只在密钥认证时可编辑。密码最多 128 字符，保留首尾空格，签发后清空输入框。
+- **总长上限仍为 1800 字符。** 超限错误提示同时提示缩短隧道标签与隧道密码。
+- **不落盘。** 登记表与日志都不存隧道密码，日志只记 `has_credentials=true`；密码永不回显，但会进入二维码。
+- **兼容。** 旧客户端忽略 `tun` 与 `tpass`，只看到直连地址；旧码没有这两个键时，手机端密码留空，可在地址子页补填。
 
 ## v1.0.0：配对码扩展与中英双语
 
@@ -129,9 +141,9 @@ curl -s http://127.0.0.1:8088/api/plugins/qwenpaw-node-bridge/info
 ```
 
 ```json
-{"plugin_version":"1.0.0","protocol_version":1,
+{"plugin_version":"1.0.1","protocol_version":1,
  "server_version":"2.2.2.post1",
- "capabilities":["info","search","sse","portability","push","ssh","pairing","browser","update","pairing_v2"]}
+ "capabilities":["info","search","sse","portability","push","ssh","pairing","browser","update","pairing_v2","pairing_v3"]}
 ```
 
 三点判据：未安装时该路径返回 404；返回 401 只说明服务端开了登录而请求没带 token，**不能**据此判断插件不存在；插件加载需要数秒，安装后立刻请求可能仍是 404，等十秒再试。

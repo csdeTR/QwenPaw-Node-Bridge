@@ -1,6 +1,6 @@
 {
   "id": "qwenpaw-node-bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "QwenPaw Node Bridge",
   "description": "为 QwenPaw Node Android 客户端提供桥接端点",
   "author": "QwenPaw Node",
@@ -21,7 +21,8 @@
       "pairing",
       "browser",
       "update",
-      "pairing_v2"
+      "pairing_v2",
+      "pairing_v3"
     ]
   }
 }

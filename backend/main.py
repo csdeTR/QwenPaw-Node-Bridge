@@ -21,6 +21,13 @@ v1.0.0 起配对码在 ``v=1`` 上追加可选的 ``name``、``alias``、``buser
 表达配对端支持服务器名称、别名、反代凭据与「仅令牌」模式。仅令牌模式签发时传
 ``token_only: true``，配对码退化为 ``v=1&token=…``，地址、名称、别名与反代凭据一律忽略。
 
+v1.0.1 再追加能力 ``pairing_v3``（同样只进 ``capabilities``，``protocol_version`` 与码内
+``v`` 都仍为 1）：地址列表可混排直连条目与 SSH 隧道条目。直连条目照旧输出
+``addr``，另外用 ``ai`` 记下它在整体列表中的位置；隧道条目只输出 ``tun``，
+**不输出 ``addr``**，因此旧客户端只看得到直连地址，属于优雅降级。隧道里的私钥
+不进二维码，由手机端自行选择本机私钥；密码认证的登录密码另用 ``tpass`` 键随码
+下发（与 ``tun`` 同序，一条隧道一个键），旧客户端忽略未知键即可继续解析。
+
 三条硬约束（都来自 qwenpaw 的插件加载器）：
 
 1. 模块必须导出名为 ``plugin`` 的对象，并实现 ``register(api)``；加载器用
@@ -103,6 +110,8 @@ CAPABILITIES = (
     # 配对码扩展：服务器名称、别名、反代凭据与「仅令牌」模式。追加能力不递增
     # PROTOCOL_VERSION；客户端看到这个名字才启用配对页的新选项。
     "pairing_v2",
+    # 地址列表混排直连与 SSH 隧道。同样只追加能力，码内 `v` 保持 1。
+    "pairing_v3",
 )
 
 #: 配对码的类型前缀。客户端与服务端各实现一份编解码，靠协议文档里的同一条样例串对齐。
@@ -115,6 +124,13 @@ PAIRING_ALLOWED_DAYS = (7, 30, 90, 0)
 
 #: 单次请求最多接受多少个地址。客户端表单通常只有一两条。
 PAIRING_MAX_ADDRESSES = 8
+
+#: 单次请求最多接受几条 SSH 隧道。直连与隧道合计仍不得超过 PAIRING_MAX_ADDRESSES。
+PAIRING_MAX_TUNNELS = 3
+
+#: 隧道主机地址与用户名的最大字符数。主机名比用户名长得多，但都不该塞进二维码里。
+PAIRING_TUNNEL_HOST_MAX = 128
+PAIRING_TUNNEL_USER_MAX = 64
 
 #: 服务器名称与单条别名的最大字符数。
 PAIRING_NAME_MAX = 64
@@ -1297,6 +1313,25 @@ def _save_pairing(data: dict) -> None:
     )
 
 
+def _pair_tunnel_text(tunnel: dict) -> str:
+    """把一条隧道拼成 ``tun`` 的值，竖线分隔的七段：位置、主机、端口、用户名、
+    认证方式、是否需要口令、标签。整段随后再整体百分号编码，竖线不会裸露在码里。
+
+    七段**不含密码**：密码认证的登录密码单独用 ``tpass`` 下发，见 ``_pair_payload``。
+    """
+    return "|".join(
+        (
+            str(int(tunnel.get("index", 0) or 0)),
+            str(tunnel.get("host", "")),
+            str(int(tunnel.get("port", 22) or 22)),
+            str(tunnel.get("user", "")),
+            str(tunnel.get("auth", "key")),
+            "1" if tunnel.get("needs_pass") else "0",
+            str(tunnel.get("label", "")),
+        ),
+    )
+
+
 def _pair_payload(
     addresses: list[str],
     token: str,
@@ -1305,16 +1340,24 @@ def _pair_payload(
     basic_user: str = "",
     basic_password: str = "",
     token_only: bool = False,
+    tunnels: list[dict] | None = None,
 ) -> str:
     """拼配对码。格式与客户端 `PairQr` 一一对应，改一处必须同步另一处。
 
     键序固定：``v`` → ``name``（可选）→ 每条 ``addr`` → 每条 ``alias``（与地址
-    同数量、同序按位置配对，没有别名也输出空值）→ ``buser``/``bpass``（成对时）
-    → ``token`` 最后。``v`` 恒为 1：新键都是可选的，旧客户端忽略未知键，
-    旧码（没有新键）也仍能被新代码解析。
+    同数量、同序按位置配对，没有别名也输出空值）→ 每条 ``ai`` → 每条 ``tun``
+    → 每条 ``tpass`` → ``buser``/``bpass``（成对时）→ ``token`` 最后。``v`` 恒为 1：
+    新键都是可选的，旧客户端忽略未知键，旧码（没有新键）也仍能被新代码解析。
 
-    ``token_only`` 为真时只输出 ``v`` 与 ``token``：地址、名称、别名与反代凭据
-    全部忽略，客户端按「仅令牌」模式自行填写服务器地址。
+    ``tpass`` 与 ``tun`` 同序，有隧道时每条都输出一个（密钥认证为空值），
+    手机端按出现顺序与 `tun` 对齐；避免只给非空密码的隧道输出导致下标错位。
+
+    ``tunnels`` 为空时完全不输出 ``ai`` 与 ``tun``，旧码的键序逐字不变。有隧道
+    时 ``ai`` 给出每条直连条目在整体地址列表中的位置，``tun`` 给出隧道条目；
+    隧道**不输出** ``addr``，只认 ``addr`` 的旧客户端于是只看到直连地址。
+
+    ``token_only`` 为真时只输出 ``v`` 与 ``token``：地址、名称、别名、反代凭据
+    与隧道全部忽略，客户端按「仅令牌」模式自行填写服务器地址。
     """
     if token_only:
         return (
@@ -1330,6 +1373,27 @@ def _pair_payload(
     for index in range(len(addresses)):
         alias = alias_values[index] if index < len(alias_values) else ""
         parts.append("alias=" + quote(alias, safe=""))
+    tunnel_values = list(tunnels or [])
+    if tunnel_values:
+        # 隧道占掉的槽位不出现 ai；直连条目按整体列表顺序补上其余位置。
+        taken = {int(entry.get("index", 0) or 0) for entry in tunnel_values}
+        direct_indexes = [
+            index
+            for index in range(len(addresses) + len(tunnel_values))
+            if index not in taken
+        ]
+        # 校验层已保证数量对得上；这里只做兜底，宁可退化成顺序位置也不抛错。
+        if len(direct_indexes) != len(addresses):
+            direct_indexes = list(range(len(addresses)))
+        for index in direct_indexes:
+            parts.append(f"ai={index}")
+        for entry in tunnel_values:
+            parts.append("tun=" + quote(_pair_tunnel_text(entry), safe=""))
+        # 与 tun 同序、每条一个：密钥认证也输出空值占位，避免下标错位。
+        for entry in tunnel_values:
+            parts.append(
+                "tpass=" + quote(str(entry.get("password", "") or ""), safe=""),
+            )
     if basic_user and basic_password:
         parts.append("buser=" + quote(basic_user, safe=""))
         parts.append("bpass=" + quote(basic_password, safe=""))
@@ -1346,7 +1410,7 @@ def _pairing_payload_limit_error(payload: str, lang: str = "zh") -> str:
         return ""
     return _t(
         "配对码过长（{length} 字符，上限 {limit}）："
-        "请减少地址条数，或缩短服务器名称与别名",
+        "请减少地址或隧道条数，或缩短名称、别名、隧道标签与隧道密码",
         lang,
         length=len(payload),
         limit=PAIRING_PAYLOAD_MAX,
@@ -1528,14 +1592,117 @@ def _pairing_item_view(item: dict) -> dict:
     }
 
 
+def _validate_pairing_tunnels(raw: object, lang: str = "zh") -> list[dict]:
+    """校验 ``tunnels`` 数组，返回规范化后的条目。
+
+    每条隧道是 ``{index, host, port, user, auth, needs_pass, label}``：``index`` 是它
+    在整体地址列表中的位置，直连条目占据其余位置。位置上界与重复检查在这里做，
+    是否与直连条目拼成一个连续列表由调用方按数量核对。
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(_t("tunnels 必须是数组", lang))
+    if len(raw) > PAIRING_MAX_TUNNELS:
+        raise ValueError(
+            _t("隧道最多 {limit} 条", lang, limit=PAIRING_MAX_TUNNELS),
+        )
+    tunnels = []
+    seen_indexes = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError(_t("每条隧道必须是对象", lang))
+        host = str(entry.get("host", "") or "").strip()
+        if not host:
+            raise ValueError(_t("隧道主机地址不能为空", lang))
+        if len(host) > PAIRING_TUNNEL_HOST_MAX:
+            raise ValueError(
+                _t(
+                    "隧道主机地址最多 {limit} 个字符",
+                    lang,
+                    limit=PAIRING_TUNNEL_HOST_MAX,
+                ),
+            )
+        if "|" in host:
+            # 竖线是 tun 字段的分隔符，出现在主机名里会让手机端切错段。
+            raise ValueError(_t("隧道主机地址不能包含竖线", lang))
+        try:
+            port = int(entry.get("port", 22))
+        except (TypeError, ValueError):
+            raise ValueError(_t("隧道端口必须是整数", lang)) from None
+        if not 1 <= port <= 65535:
+            raise ValueError(_t("隧道端口必须在 1–65535 之间", lang))
+        user = str(entry.get("user", "") or "").strip()
+        if not user:
+            raise ValueError(_t("隧道用户名不能为空", lang))
+        if len(user) > PAIRING_TUNNEL_USER_MAX:
+            raise ValueError(
+                _t(
+                    "隧道用户名最多 {limit} 个字符",
+                    lang,
+                    limit=PAIRING_TUNNEL_USER_MAX,
+                ),
+            )
+        auth = str(entry.get("auth", "key") or "").strip().lower()
+        if auth not in ("key", "password"):
+            raise ValueError(_t("隧道认证方式只能是密钥或密码", lang))
+        label = str(entry.get("label", "") or "").strip()
+        if len(label) > PAIRING_ALIAS_MAX:
+            raise ValueError(
+                _t("隧道标签最多 {limit} 个字符", lang, limit=PAIRING_ALIAS_MAX),
+            )
+        # 密码是凭据，不能 strip：首尾空格可能本来就是密码的一部分。
+        password = str(entry.get("password", "") or "")
+        if auth == "password" and not password.strip():
+            raise ValueError(_t("密码认证需要填写隧道密码", lang))
+        if len(password) > PAIRING_CREDENTIAL_MAX:
+            raise ValueError(
+                _t(
+                    "隧道密码最多 {limit} 个字符",
+                    lang,
+                    limit=PAIRING_CREDENTIAL_MAX,
+                ),
+            )
+        # 是否需要口令只有手机端选完私钥才知道，控制台因此不提供该开关（一律 false）；
+        # 第三方客户端若明确知道，可以显式传 true。
+        needs_pass = _bool_field(entry, "needs_pass", False, lang)
+        try:
+            index = int(entry.get("index", -1))
+        except (TypeError, ValueError):
+            raise ValueError(_t("隧道位置必须是整数", lang)) from None
+        if not 0 <= index < PAIRING_MAX_ADDRESSES:
+            raise ValueError(_t("隧道位置超出地址列表范围", lang))
+        if index in seen_indexes:
+            raise ValueError(_t("隧道位置不能重复", lang))
+        seen_indexes.add(index)
+        tunnels.append(
+            {
+                "index": index,
+                "host": host,
+                "port": port,
+                "user": user,
+                "auth": auth,
+                "needs_pass": needs_pass,
+                "label": label,
+                # 密钥认证不携带密码，归一为空串，避免把误传的密码带进二维码。
+                "password": password if auth == "password" else "",
+            },
+        )
+    return tunnels
+
+
 def _validate_pairing_request(body: dict, lang: str = "zh") -> dict:
     """校验签发请求。
 
     ``aliases`` 与 ``addresses`` 按位置对齐：空白地址被丢弃时，它对应的别名也一并
     丢弃，避免后面的别名整体错位。缺省或不足的部分补空串到与地址同长。
 
-    ``token_only`` 为真时走「仅令牌」模式：地址、别名、名称与反代凭据都不进配对码，
-    这里直接忽略（也不校验），因此允许 ``addresses`` 为空。
+    ``tunnels`` 是 SSH 隧道条目，各自带 ``index`` 表示在整体地址列表中的位置。
+    直连与隧道合计不得超过 ``PAIRING_MAX_ADDRESSES``，隧道单独不得超过
+    ``PAIRING_MAX_TUNNELS``；只填隧道不填直连地址是允许的。
+
+    ``token_only`` 为真时走「仅令牌」模式：地址、别名、名称、反代凭据与隧道都不进
+    配对码，这里直接忽略（也不校验），因此允许 ``addresses`` 为空。
     """
     try:
         days = int(body.get("expires_in_days", 30))
@@ -1558,6 +1725,7 @@ def _validate_pairing_request(body: dict, lang: str = "zh") -> dict:
             "token_only": True,
             "addresses": [],
             "aliases": [],
+            "tunnels": [],
             "name": "",
             "basic_user": "",
             "basic_password": "",
@@ -1596,12 +1764,28 @@ def _validate_pairing_request(body: dict, lang: str = "zh") -> dict:
             raise ValueError(_t("地址必须以 http:// 或 https:// 开头", lang))
         addresses.append(text.rstrip("/"))
         aliases.append(alias_texts[index])
-    if not addresses:
-        raise ValueError(_t("至少需要一个服务器地址", lang))
     if len(addresses) > PAIRING_MAX_ADDRESSES:
         raise ValueError(
             _t("地址最多 {limit} 条", lang, limit=PAIRING_MAX_ADDRESSES),
         )
+
+    # 隧道条目只认位置，不参与别名对齐：别名始终只属于直连地址。
+    tunnels = _validate_pairing_tunnels(body.get("tunnels"), lang)
+    total_entries = len(addresses) + len(tunnels)
+    if total_entries > PAIRING_MAX_ADDRESSES:
+        raise ValueError(
+            _t(
+                "地址与隧道合计最多 {limit} 条",
+                lang,
+                limit=PAIRING_MAX_ADDRESSES,
+            ),
+        )
+    for tunnel in tunnels:
+        if tunnel["index"] >= total_entries:
+            # 位置必须落在整体列表里，否则手机端拼出的条目会缺号。
+            raise ValueError(_t("隧道位置超出地址列表范围", lang))
+    if not addresses and not tunnels:
+        raise ValueError(_t("至少需要一个服务器地址", lang))
 
     name = str(body.get("name", "") or "").strip()
     if len(name) > PAIRING_NAME_MAX:
@@ -1628,6 +1812,7 @@ def _validate_pairing_request(body: dict, lang: str = "zh") -> dict:
         "token_only": False,
         "addresses": addresses,
         "aliases": aliases,
+        "tunnels": tunnels,
         "name": name,
         "basic_user": basic_user,
         "basic_password": basic_password,
@@ -2859,6 +3044,7 @@ class BridgePlugin:
                 basic_user=spec["basic_user"],
                 basic_password=spec["basic_password"],
                 token_only=spec["token_only"],
+                tunnels=spec["tunnels"],
             )
             limit_error = _pairing_payload_limit_error(payload, lang)
             if limit_error:
@@ -2875,11 +3061,14 @@ class BridgePlugin:
             }
             _save_pairing(data)
             logger.info(
-                "pairing token issued jti=%s user=%s label=%s token_only=%s has_credentials=%s",
+                "pairing token issued jti=%s user=%s label=%s token_only=%s "
+                "address_count=%s tunnel_count=%s has_credentials=%s",
                 jti,
                 username,
                 spec["label"],
                 spec["token_only"],
+                len(spec["addresses"]),
+                len(spec["tunnels"]),
                 bool(spec["basic_user"]),
             )
             try:
@@ -2900,6 +3089,7 @@ class BridgePlugin:
                     # 仅令牌模式的 address_count 恒为 0，客户端据此显示「仅令牌」。
                     "name": spec["name"],
                     "address_count": len(spec["addresses"]),
+                    "tunnel_count": len(spec["tunnels"]),
                     "has_credentials": bool(spec["basic_user"]),
                     "token_only": spec["token_only"],
                 },

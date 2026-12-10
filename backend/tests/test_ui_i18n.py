@@ -143,5 +143,31 @@ class MessageCallTest(unittest.TestCase):
         self.assertRegex(self.source, r"cancelText: t\(")
 
 
+class PairingTunnelUiTest(unittest.TestCase):
+    """配对面板要能提交直连与 SSH 隧道混排的地址列表。"""
+
+    def setUp(self):
+        self.source = _read_ui()
+
+    def test_panel_offers_both_row_kinds(self):
+        self.assertIn("PAIRING_MAX_TUNNELS = 3", self.source)
+        self.assertIn('h(Radio.Button, { value: "direct" }, "直连")', self.source)
+        self.assertIn('h(Radio.Button, { value: "ssh" }, "SSH 隧道")', self.source)
+
+    def test_tunnel_count_is_enforced(self):
+        # 新增与切换两条路径都要拦在第 4 条之前。
+        self.assertIn('message.warning(t("隧道最多 3 条"))', self.source)
+
+    def test_request_body_carries_tunnels_with_position(self):
+        self.assertRegex(self.source, r"tunnels: tunnelEntries")
+        self.assertRegex(self.source, r"tunnelEntries\.push\(\{\s*index,")
+
+    def test_qr_hint_explains_private_key_stays_off_qr(self):
+        self.assertIn(
+            '"私钥不会写进二维码，扫码后由手机选择本机私钥。"',
+            self.source,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
