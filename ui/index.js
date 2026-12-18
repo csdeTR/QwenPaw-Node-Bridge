@@ -231,6 +231,20 @@ const EN_LANGUAGE = {
     "The language only affects the Bridge's own messages and settings page, not the QwenPaw console.",
 };
 
+const EN_AGENT_DATA = {
+  "智能体数据": "Agent data",
+  "管理客户端上传到服务端的智能体本地数据包。":
+    "Manage agent local data bundles uploaded to the server.",
+  "读取智能体数据失败": "Failed to load agent data",
+  "还没有保存任何智能体数据": "No agent data has been saved yet",
+  "删除智能体数据": "Delete agent data",
+  "将删除 {agent} 在服务端保存的本地数据。":
+    "This will delete the local data saved on the server for {agent}.",
+  "已删除智能体数据": "Agent data deleted",
+  "大小 {size}": "Size {size}",
+  "更新于 {time}": "Updated {time}",
+};
+
 const EN_ABOUT = {
   "关于": "About",
   "查看插件与服务端版本，设置每日更新检查。":
@@ -262,6 +276,15 @@ const EN_ABOUT = {
   "客户端读取同一份状态，按此开关决定是否提示。":
     "The app reads the same state and decides by this switch whether to notify.",
   "检查更新": "Check for updates",
+  "前往更新": "Go to update",
+  "复制下载链接": "Copy download link",
+  "下载链接已复制": "Download link copied",
+  "下载链接已复制，正在前往插件市场":
+    "Download link copied; opening the plugin marketplace",
+  "复制失败，请手动复制下载链接":
+    "Copy failed; copy the download link manually",
+  "复制失败，请在插件市场手动粘贴下载链接":
+    "Copy failed; paste the download link manually in the plugin marketplace",
 };
 
 const TRANSLATIONS = {
@@ -274,6 +297,7 @@ const TRANSLATIONS = {
     ...EN_LOGS,
     ...EN_UPDATE,
     ...EN_LANGUAGE,
+    ...EN_AGENT_DATA,
     ...EN_ABOUT,
   },
 };
@@ -340,7 +364,7 @@ const h = (type, props, ...children) => {
   const nextChildren = children.map((child) => (typeof child === "string" ? t(child) : child));
   return React.createElement(type, nextProps, ...nextChildren);
 };
-const { Alert, Button, Card, Divider, Input, InputNumber, Radio, Select, Space, Switch, Typography, message } = antd;
+const { Alert, Button, Card, Divider, Input, InputNumber, Modal, Radio, Select, Space, Switch, Typography, message } = antd;
 const Text = Typography.Text;
 const Paragraph = Typography.Paragraph;
 
@@ -375,6 +399,10 @@ const UPDATE_STATUS_PATH = "/plugins/qwenpaw-node-bridge/update/status";
 const UPDATE_SETTINGS_PATH = "/plugins/qwenpaw-node-bridge/update/settings";
 const UPDATE_CHECK_PATH = "/plugins/qwenpaw-node-bridge/update/check";
 const UPDATE_REPO_URL = "https://github.com/csdeTR/QwenPaw-Node-Bridge";
+const UPDATE_ZIP_URL =
+  "https://github.com/csdeTR/QwenPaw-Node-Bridge/releases/latest/download/qwenpaw-node-bridge.zip";
+const MARKETPLACE_PLUGINS_PATH = "/settings/marketplace?tab=plugins";
+const AGENT_DATA_PATH = "/plugins/qwenpaw-node-bridge/agent-data";
 const TRUSTED_ADDRESSES_PATH = "/plugins/qwenpaw-node-bridge/trusted-addresses";
 const LANGUAGE_PATH = "/plugins/qwenpaw-node-bridge/language";
 
@@ -405,6 +433,31 @@ async function request(path, method, body) {
     throw new Error(detail || `HTTP ${response.status}`);
   }
   return text ? JSON.parse(text) : {};
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) {
+    // 非安全上下文里 clipboard 可能被拒绝，继续尝试降级方案。
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "readonly");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    return ok;
+  } catch (_) {
+    return false;
+  }
 }
 
 function Field(props) {
@@ -1662,6 +1715,123 @@ function AboutRow(props) {
  * 检查由服务端定时任务执行（每天 HH:MM，启动时若已过点会补查），这里只读写
  * 设置并触发一次立即检查；请求失败时保留上次成功结论，`error` 单独显示。
  */
+function formatBytes(size) {
+  const value = Number(size || 0);
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  if (value < 1024) return value + " B";
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " KB";
+  return (value / 1024 / 1024).toFixed(1) + " MB";
+}
+
+/** 智能体本地数据：管理客户端上传到服务端的本地数据包。 */
+function AgentDataPanel() {
+  const [agents, setAgents] = React.useState([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState("");
+
+  const load = React.useCallback(() => {
+    setLoading(true);
+    setError("");
+    request(AGENT_DATA_PATH, "GET")
+      .then((data) => setAgents(Array.isArray(data.agents) ? data.agents : []))
+      .catch((err) => setError(String(err.message || err || t("读取智能体数据失败"))))
+      .finally(() => setLoading(false));
+  }, []);
+
+  React.useEffect(() => {
+    load();
+  }, [load]);
+
+  const remove = (agent) => {
+    Modal.confirm({
+      title: t("删除智能体数据"),
+      content: tf("将删除 {agent} 在服务端保存的本地数据。", {
+        agent: agent.agent_id,
+      }),
+      okText: t("删除"),
+      cancelText: t("取消"),
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await request(AGENT_DATA_PATH + "/" + encodeURIComponent(agent.agent_id), "DELETE");
+          message.success(t("已删除智能体数据"));
+          await load();
+        } catch (err) {
+          message.error(String(err.message || err));
+        }
+      },
+    });
+  };
+
+  return h(
+    "div",
+    null,
+    error
+      ? h(Alert, {
+          type: "error",
+          showIcon: true,
+          message: error,
+          style: { marginBottom: 12 },
+        })
+      : null,
+    h(
+      Space,
+      { direction: "vertical", size: 10, style: { width: "100%" } },
+      h(
+        Space,
+        null,
+        h(Button, { loading: loading, onClick: load }, "刷新"),
+      ),
+      loading
+        ? h(Text, { type: "secondary" }, "读取中…")
+        : agents.length === 0
+          ? h(Text, { type: "secondary" }, "还没有保存任何智能体数据")
+          : h(
+              Space,
+              { direction: "vertical", size: 8, style: { width: "100%" } },
+              ...agents.map((agent) =>
+                h(
+                  "div",
+                  {
+                    key: agent.agent_id,
+                    style: {
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      padding: "8px 12px",
+                      border: "1px solid rgba(128,128,128,0.25)",
+                      borderRadius: 8,
+                    },
+                  },
+                  h(
+                    "div",
+                    null,
+                    h(Text, { strong: true }, agent.agent_id),
+                    h(
+                      "div",
+                      { style: { fontSize: 12, opacity: 0.72 } },
+                      tf("大小 {size}", { size: formatBytes(agent.size) }) +
+                        " · " +
+                        tf("更新于 {time}", { time: agent.updated_at || "未知" }),
+                    ),
+                  ),
+                  h(
+                    Button,
+                    {
+                      size: "small",
+                      danger: true,
+                      onClick: () => remove(agent),
+                    },
+                    "删除",
+                  ),
+                ),
+              ),
+            ),
+    ),
+  );
+}
+
 function AboutPanel() {
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
@@ -1743,6 +1913,25 @@ function AboutPanel() {
     } finally {
       setChecking(false);
     }
+  }
+
+  async function copyUpdateLink() {
+    const ok = await copyText(UPDATE_ZIP_URL);
+    if (ok) {
+      message.success(t("下载链接已复制"));
+    } else {
+      message.warning(t("复制失败，请手动复制下载链接"));
+    }
+  }
+
+  async function goUpdate() {
+    const ok = await copyText(UPDATE_ZIP_URL);
+    if (ok) {
+      message.success(t("下载链接已复制，正在前往插件市场"));
+    } else {
+      message.warning(t("复制失败，请在插件市场手动粘贴下载链接"));
+    }
+    window.location.assign(MARKETPLACE_PLUGINS_PATH);
   }
 
   if (loading && !status) {
@@ -1869,9 +2058,11 @@ function AboutPanel() {
     ),
     h(
       Space,
-      null,
+      { wrap: true },
       h(Button, { type: "primary", loading: saving, onClick: save }, "保存"),
       h(Button, { loading: checking, onClick: checkNow }, "检查更新"),
+      h(Button, { onClick: goUpdate }, "前往更新"),
+      h(Button, { onClick: copyUpdateLink }, "复制下载链接"),
     ),
   );
 }
@@ -2061,6 +2252,12 @@ const BLOCKS = [
     title: "设备配对",
     description: "签发手机端登录用的访问令牌，并显示可直接扫描的二维码。",
     render: () => h(PairingPanel),
+  },
+  {
+    id: "agentData",
+    title: "智能体数据",
+    description: "管理客户端上传到服务端的智能体本地数据包。",
+    render: () => h(AgentDataPanel),
   },
   {
     id: "ssh",

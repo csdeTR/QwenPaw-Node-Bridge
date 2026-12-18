@@ -142,6 +142,13 @@ EN_UPDATE = {
     ),
 }
 
+#: 智能体本地数据存储。
+EN_AGENT_DATA = {
+    "智能体数据包不能为空": "The agent data bundle cannot be empty",
+    "智能体数据包过大": "The agent data bundle is too large",
+    "未找到该智能体的本地数据": "No local data found for this agent",
+}
+
 #: 语言设置。
 EN_LANGUAGE = {
     "不支持的语言": "Unsupported language",
@@ -155,6 +162,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         **EN_SSH,
         **EN_TRUSTED,
         **EN_UPDATE,
+        **EN_AGENT_DATA,
         **EN_LANGUAGE,
     },
 }

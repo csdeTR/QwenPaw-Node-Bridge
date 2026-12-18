@@ -46,12 +46,14 @@ v1.0.1 再追加能力 ``pairing_v3``（同样只进 ``capabilities``，``protoc
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
 import logging.handlers
 import os
 import re
+import shutil
 import sqlite3
 import time
 from datetime import datetime
@@ -112,6 +114,8 @@ CAPABILITIES = (
     "pairing_v2",
     # 地址列表混排直连与 SSH 隧道。同样只追加能力，码内 `v` 保持 1。
     "pairing_v3",
+    # 按智能体保存与下发本地数据包（头像、背景与外观设置）。
+    "agent_data",
 )
 
 #: 配对码的类型前缀。客户端与服务端各实现一份编解码，靠协议文档里的同一条样例串对齐。
@@ -408,6 +412,195 @@ async def _require_qwenpaw_backend(workspace) -> None:
         raise RuntimeError(
             "PawPort requires the destination Agent to use the qwenpaw backend",
         )
+
+
+#: 智能体本地数据包的单包上限，超过按 413 拒绝。
+AGENT_DATA_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _agent_data_root() -> Path:
+    root = _data_dir() / "agent_data"
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    return root
+
+
+def _agent_data_dir(agent_id: str) -> Path:
+    digest = hashlib.sha256(agent_id.encode("utf-8")).hexdigest()[:32]
+    return _agent_data_root() / digest
+
+
+async def _validate_agent_data_agent(request: Request, agent_id: str) -> None:
+    from qwenpaw.app.agent_context import get_agent_for_request
+
+    await get_agent_for_request(request, agent_id=agent_id)
+
+
+def _read_agent_data_meta(agent_id: str) -> dict | None:
+    directory = _agent_data_dir(agent_id)
+    try:
+        meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    bundle = directory / "bundle.zip"
+    if not isinstance(meta, dict) or not bundle.is_file():
+        return None
+    meta["agent_id"] = agent_id
+    return meta
+
+
+def _agent_data_router() -> APIRouter:
+    """按智能体保存与下发 Node 的本地数据包（zip 字节）。"""
+    router = APIRouter(prefix="/agent-data")
+
+    @router.get("")
+    async def list_agent_data(request: Request):
+        _require_ssh_access(request)
+        agents = []
+        root = _agent_data_root()
+        for child in root.iterdir():
+            if not child.is_dir():
+                continue
+            meta_path = child / "meta.json"
+            bundle = child / "bundle.zip"
+            if not bundle.is_file():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(meta, dict) and isinstance(meta.get("agent_id"), str):
+                agents.append(meta)
+        agents.sort(key=lambda item: str(item.get("updated_at", "")), reverse=True)
+        return JSONResponse(
+            {"version": 1, "agents": agents},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.put("/{agent_id}")
+    async def upload_agent_data(agent_id: str, request: Request):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        await _validate_agent_data_agent(request, agent_id)
+        length = request.headers.get("content-length")
+        if length:
+            try:
+                if int(length) > AGENT_DATA_MAX_BYTES:
+                    raise HTTPException(
+                        413,
+                        {
+                            "code": "agent_data_too_large",
+                            "message": _t("智能体数据包过大", lang),
+                        },
+                    )
+            except ValueError:
+                pass
+        chunks = bytearray()
+        async for chunk in request.stream():
+            chunks.extend(chunk)
+            if len(chunks) > AGENT_DATA_MAX_BYTES:
+                raise HTTPException(
+                    413,
+                    {
+                        "code": "agent_data_too_large",
+                        "message": _t("智能体数据包过大", lang),
+                    },
+                )
+        data = bytes(chunks)
+        if not data:
+            raise HTTPException(
+                400,
+                {
+                    "code": "agent_data_empty",
+                    "message": _t("智能体数据包不能为空", lang),
+                },
+            )
+        directory = _agent_data_dir(agent_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(directory, 0o700)
+        except OSError:
+            pass
+        bundle = directory / "bundle.zip"
+        tmp = directory / "bundle.zip.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, bundle)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        meta = {
+            "agent_id": agent_id,
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "updated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        }
+        _atomic_write_json(directory / "meta.json", meta)
+        logger.info("[agent-data] stored agent=%s bytes=%s", agent_id, len(data))
+        return JSONResponse(meta, headers={"Cache-Control": "no-store"})
+
+    @router.get("/{agent_id}")
+    async def download_agent_data(agent_id: str, request: Request):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        await _validate_agent_data_agent(request, agent_id)
+        directory = _agent_data_dir(agent_id)
+        bundle = directory / "bundle.zip"
+        meta = _read_agent_data_meta(agent_id)
+        if meta is None or not bundle.is_file():
+            raise HTTPException(
+                404,
+                {
+                    "code": "agent_data_not_found",
+                    "message": _t("未找到该智能体的本地数据", lang),
+                },
+            )
+        size = bundle.stat().st_size
+
+        def iter_file():
+            with bundle.open("rb") as handle:
+                while True:
+                    chunk = handle.read(64 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        return StreamingResponse(
+            iter_file(),
+            media_type="application/zip",
+            headers={
+                "Content-Length": str(size),
+                "ETag": str(meta.get("sha256", "")),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @router.delete("/{agent_id}")
+    async def delete_agent_data(agent_id: str, request: Request):
+        _require_ssh_access(request)
+        await _validate_agent_data_agent(request, agent_id)
+        directory = _agent_data_dir(agent_id)
+        existed = directory.exists()
+        if existed:
+            shutil.rmtree(directory, ignore_errors=True)
+        logger.info("[agent-data] deleted agent=%s existed=%s", agent_id, existed)
+        return JSONResponse(
+            {"deleted": existed},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return router
 
 
 def _portability_router() -> APIRouter:
@@ -3178,6 +3371,7 @@ class BridgePlugin:
                 headers={"Cache-Control": "no-store"},
             )
 
+        router.include_router(_agent_data_router())
         router.include_router(_portability_router())
         router.include_router(_browser_router())
         # 版本读 manifest，与 /info 的 plugin_version 同源。

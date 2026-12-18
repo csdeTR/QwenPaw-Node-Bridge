@@ -127,6 +127,7 @@ class TranslationTest(unittest.TestCase):
             i18n.EN_SSH,
             i18n.EN_TRUSTED,
             i18n.EN_UPDATE,
+            i18n.EN_AGENT_DATA,
             i18n.EN_LANGUAGE,
         )
         total = sum(len(section) for section in sections)
@@ -143,6 +144,7 @@ class TranslationTest(unittest.TestCase):
             "地址重复: {host}",
             "检查时间不能为空",
             "不支持的语言",
+            "智能体数据包不能为空",
         ):
             self.assertIn(key, i18n.TRANSLATIONS["en"])
             self.assertFalse(CJK.search(i18n.TRANSLATIONS["en"][key]))

@@ -24,6 +24,39 @@ jobs:
             exit 1
           fi
 
+      - name: 提取 Release 正文
+        run: |
+          set -euo pipefail
+          FIRST=$(grep -m1 '^## ' CHANGELOG.md || true)
+          if [[ "${FIRST}" != "## ${GITHUB_REF_NAME} — "* && "${FIRST}" != "## ${GITHUB_REF_NAME}" ]]; then
+            echo "::error::CHANGELOG.md 首个 ## 标题与 tag ${GITHUB_REF_NAME} 不一致：${FIRST}"
+            exit 1
+          fi
+          BODY=$(awk -v tag="${GITHUB_REF_NAME}" '
+            /^## / {
+              if (found) exit
+              if (index($0, "## " tag) == 1) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md)
+          if [ -z "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
+            echo "::error::CHANGELOG.md 中 ${GITHUB_REF_NAME} 的正文为空"
+            exit 1
+          fi
+          {
+            echo "RELEASE_BODY<<EOF_RELEASE_BODY"
+            printf '%s\n' "$BODY"
+            echo ""
+            echo "### 下载与安装"
+            echo ""
+            echo "\`\`\`"
+            echo "https://github.com/csdeTR/QwenPaw-Node-Bridge/releases/latest/download/qwenpaw-node-bridge.zip"
+            echo "\`\`\`"
+            echo ""
+            echo "SHA256 校验和见本页附件 \`SHA256SUMS\`。在 QwenPaw 控制台「插件」页粘贴上面的地址安装，或重启服务端后确认 /api/plugins/qwenpaw-node-bridge/info 返回 plugin_version 1.0.2。"
+            echo "EOF_RELEASE_BODY"
+          } >> "$GITHUB_ENV"
+
       - name: 打包并生成校验和
         run: |
           set -euo pipefail
@@ -37,6 +70,8 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
+          body: ${{ env.RELEASE_BODY }}
+          append_body: false
           generate_release_notes: true
           files: |
             qwenpaw-node-bridge.zip
