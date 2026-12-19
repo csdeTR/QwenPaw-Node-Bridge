@@ -9,10 +9,14 @@
 自己的形状：登记条目、脱敏视图、按 jti 吊销的降级行为。
 """
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -952,7 +956,71 @@ class PairingTest(unittest.TestCase):
         token = main._create_long_token("alice")
         exp, jti = main._token_claims(token)
         self.assertTrue(jti)
+        self.assertEqual(5482118580, exp)
         self.assertEqual(main._long_expiry_epoch(), exp)
+
+    def test_long_expiry_is_utc_independent_of_local_timezone(self):
+        original_tz = os.environ.get("TZ")
+        try:
+            for tz in ("Asia/Shanghai", "UTC"):
+                with mock.patch.dict(os.environ, {"TZ": tz}):
+                    time.tzset()
+                    self.assertEqual(5482118580, main._long_expiry_epoch())
+        finally:
+            if original_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = original_tz
+            time.tzset()
+
+    def test_long_token_hmac_matches_core_format_and_rejects_tampering(self):
+        secret = "fixed-test-secret"
+        with mock.patch("qwenpaw.app.auth._get_jwt_secret", return_value=secret):
+            before = int(time.time())
+            token = main._create_long_token("alice")
+            after = int(time.time())
+        payload_b64, sig = token.split(".", 1)
+        expected_sig = hmac.new(
+            secret.encode(),
+            payload_b64.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        self.assertTrue(hmac.compare_digest(sig, expected_sig))
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64))
+        self.assertEqual("alice", claims["sub"])
+        self.assertEqual(5482118580, claims["exp"])
+        self.assertTrue(before <= claims["iat"] <= after)
+        self.assertRegex(claims["jti"], r"^[0-9a-f]{32}$")
+
+        tampered_b64 = base64.urlsafe_b64encode(
+            json.dumps(dict(claims, sub="mallory")).encode(),
+        ).decode()
+        bad_sig = sig[:-1] + ("0" if sig[-1] != "0" else "1")
+        self.assertFalse(hmac.compare_digest(sig, bad_sig))
+
+        with mock.patch(
+            "qwenpaw.app.auth._get_jwt_secret",
+            return_value=secret,
+        ), mock.patch(
+            "qwenpaw.app.auth._is_token_revoked",
+            return_value=False,
+        ):
+            from qwenpaw.app.auth import verify_token
+
+            self.assertEqual("alice", verify_token(token))
+            self.assertIsNone(verify_token(f"{tampered_b64}.{sig}"))
+            self.assertIsNone(verify_token(f"{payload_b64}.{bad_sig}"))
+
+    def test_long_token_falls_back_to_core_when_secret_unavailable(self):
+        with mock.patch(
+            "qwenpaw.app.auth._get_jwt_secret",
+            side_effect=RuntimeError("private helper moved"),
+        ), mock.patch(
+            "qwenpaw.app.auth.create_token",
+            return_value="core-fallback-token",
+        ) as create_token:
+            self.assertEqual("core-fallback-token", main._create_long_token("alice"))
+            create_token.assert_called_once_with("alice", 0)
 
 
 class PairingCapabilityTest(unittest.TestCase):

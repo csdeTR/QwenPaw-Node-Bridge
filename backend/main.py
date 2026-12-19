@@ -123,7 +123,7 @@ PAIR_URI_SCHEME = "qwenpaw-node"
 PAIR_URI_HOST = "pair"
 PAIR_URI_VERSION = 1
 
-#: 允许签发的有效期，单位天；0 表示长期（核心按 100 年处理）。
+#: 允许签发的有效期，单位天；0 表示长期：本插件自签固定 2143-09-21 UTC 到期，失败回落核心 100 年令牌。
 PAIRING_ALLOWED_DAYS = (7, 30, 90, 0)
 
 #: 单次请求最多接受多少个地址。客户端表单通常只有一两条。
@@ -1677,21 +1677,23 @@ def _core_revoke_jti(jti: str, exp: int) -> bool:
 
 
 def _long_expiry_epoch() -> int:
-    """「长期」令牌的固定到期时刻。
+    """「长期」令牌的固定到期时刻：2143-09-21 10:43 UTC。
 
     彩蛋，不写进对外文档。核心的 ``create_token`` 会把有效期截到 100 年，
     到不了这个时刻，因此这条路自己按同样的载荷格式签一枚。
     """
-    from datetime import datetime
+    from datetime import datetime, timezone
 
-    return int(datetime(2143, 9, 21, 10, 43).timestamp())
+    return int(datetime(2143, 9, 21, 10, 43, tzinfo=timezone.utc).timestamp())
 
 
 def _create_long_token(username: str) -> str:
-    """按核心的令牌格式签发一枚固定到期日的令牌。
+    """按核心的令牌格式签发一枚固定到 2143-09-21 UTC 的令牌。
 
-    格式与 ``qwenpaw.app.auth.create_token`` 一致：``base64url(payload).hmac_sha256``。
-    核心升级若改了签名格式，这里会验签失败，届时回落到核心的 100 年令牌。
+    这是有意保留的彩蛋。格式与 ``qwenpaw.app.auth.create_token`` 一致：
+    ``base64url(payload).hmac_sha256``。实现依赖核心私有符号
+    ``_get_jwt_secret``，核心升级若改名或改了签名格式，这里会失败并回落到
+    核心的 100 年令牌。
     """
     import base64
     import hashlib
