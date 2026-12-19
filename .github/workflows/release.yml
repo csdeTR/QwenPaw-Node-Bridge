@@ -46,14 +46,6 @@ jobs:
           {
             echo "RELEASE_BODY<<EOF_RELEASE_BODY"
             printf '%s\n' "$BODY"
-            echo ""
-            echo "### 下载与安装"
-            echo ""
-            echo "\`\`\`"
-            echo "https://github.com/csdeTR/QwenPaw-Node-Bridge/releases/latest/download/qwenpaw-node-bridge.zip"
-            echo "\`\`\`"
-            echo ""
-            echo "SHA256 校验和见本页附件 \`SHA256SUMS\`。在 QwenPaw 控制台「插件」页粘贴上面的地址安装，或重启服务端后确认 /api/plugins/qwenpaw-node-bridge/info 返回 plugin_version 1.0.2。"
             echo "EOF_RELEASE_BODY"
           } >> "$GITHUB_ENV"
 
