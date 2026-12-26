@@ -128,6 +128,9 @@ class TranslationTest(unittest.TestCase):
             i18n.EN_TRUSTED,
             i18n.EN_UPDATE,
             i18n.EN_AGENT_DATA,
+            i18n.EN_PLUGIN_DATA,
+            i18n.EN_PLUGIN_CONFIG,
+            i18n.EN_RELAY,
             i18n.EN_LANGUAGE,
         )
         total = sum(len(section) for section in sections)

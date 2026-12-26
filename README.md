@@ -6,7 +6,7 @@
 
 插件与客户端是两个独立仓库，版本号各自编号，与客户端版本不一一对应。两端之间的接口约定见 QwenPaw Node 仓库的 [协议文档](https://github.com/csdeTR/QwenPaw-Node/blob/master/docs/protocol.md)，版本变化见本仓库的 [变更记录](https://github.com/csdeTR/QwenPaw-Node-Bridge/blob/master/CHANGELOG.md)。
 
-当前能力包括全文检索、事件流推送、离线推送、portability 导入转发、智能体本地数据存储、SSH 中继、设备配对（含配对码扩展）、浏览器控制链路诊断、更新检查与 Bridge 语言设置。
+当前能力包括全文检索、事件流推送、portability 导入转发、数据存储、插件配置读取、SSH 中继、通用 TCP 中继、设备配对（含配对码扩展）、更新检查、OpenAPI 文档与 Bridge 语言设置。
 
 仓库同时维护在 [GitHub](https://github.com/csdeTR/QwenPaw-Node-Bridge) 与 [Gitee](https://gitee.com/csdetr/QwenPaw-Node-Bridge)，两个平台的发行版同步更新。
 
@@ -42,9 +42,9 @@ curl -s http://127.0.0.1:8088/api/plugins/qwenpaw-node-bridge/info
 ```
 
 ```json
-{"plugin_version":"1.0.2","protocol_version":1,
+{"plugin_version":"1.1.0","protocol_version":1,
  "server_version":"2.2.2.post1",
- "capabilities":["info","search","sse","portability","push","ssh","pairing","browser","update","pairing_v2","pairing_v3","agent_data"]}
+ "capabilities":["info","search","sse","portability","ssh","pairing","update","pairing_v2","pairing_v3","agent_data","plugin_data","plugin_config","relay"]}
 ```
 
 返回 404 表示未安装；返回 401 只表示服务端开启了登录而请求没有携带令牌，不代表插件不存在。插件加载需要数秒，安装后立刻请求可能仍是 404，稍等片刻再试。

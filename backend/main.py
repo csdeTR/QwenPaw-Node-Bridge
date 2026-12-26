@@ -1,11 +1,7 @@
 # -*- coding: utf-8 -*-
 """QwenPaw Node Bridge：供 Android 客户端使用的桥接端点。
 
-v0.5.0 起提供 ``/browser/logs`` 与 ``/browser/repair``：读取 NM host 日志并按行脱敏，
-把修复动作转发给官方 chrome 插件的 ``/setup``。能力名（`browser`）追加到
-`capabilities` 数组，客户端按名字开关功能，不比对版本号。
-
-同一版本追加 ``/update/status``、``/update/settings`` 与 ``/update/check``：按每天
+提供 ``/update/status``、``/update/settings`` 与 ``/update/check``：按每天
 固定的 HH:MM 查 GitHub latest release，结果供 Console「关于」块与客户端提示使用。
 能力名（`update`）同样只追加到 `capabilities`，`protocol_version` 仍为 1。
 
@@ -53,6 +49,7 @@ import logging
 import logging.handlers
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import time
@@ -61,8 +58,6 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
-
-from qwenpaw.app.channels.base import BaseChannel, OnReplySent, ProcessHandler
 
 from fastapi import (
     APIRouter,
@@ -73,6 +68,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -104,10 +100,8 @@ CAPABILITIES = (
     "search",
     "sse",
     "portability",
-    "push",
     "ssh",
     "pairing",
-    "browser",
     "update",
     # 配对码扩展：服务器名称、别名、反代凭据与「仅令牌」模式。追加能力不递增
     # PROTOCOL_VERSION；客户端看到这个名字才启用配对页的新选项。
@@ -116,6 +110,12 @@ CAPABILITIES = (
     "pairing_v3",
     # 按智能体保存与下发本地数据包（头像、背景与外观设置）。
     "agent_data",
+    # 按插件保存与下发插件数据，带 ETag 条件更新与配额。
+    "plugin_data",
+    # 读取服务端 config.json 里某个插件的当前配置，供客户端「插件配置编辑」预填。
+    "plugin_config",
+    # 通用 TCP 中继（VNC 等）与 OpenAPI 文档。
+    "relay",
 )
 
 #: 配对码的类型前缀。客户端与服务端各实现一份编解码，靠协议文档里的同一条样例串对齐。
@@ -146,9 +146,6 @@ PAIRING_CREDENTIAL_MAX = 128
 #: 配对码总长上限。QR 码 error=M 的容量约 2331 字符，留出余量：
 #: 扫码结果可能被客户端包装上引号或换行，太长的串还会让部分相机识别变慢。
 PAIRING_PAYLOAD_MAX = 1800
-
-#: 推送 channel 的唯一 key。不能与内置 channel 重名。
-PUSH_CHANNEL = "qwenpaw_node_push"
 
 #: 事件流的轮询间隔，与客户端原先 `push-messages` 的轮询周期一致。
 EVENT_POLL_SECONDS = 2.5
@@ -550,7 +547,11 @@ def _agent_data_router() -> APIRouter:
         logger.info("[agent-data] stored agent=%s bytes=%s", agent_id, len(data))
         return JSONResponse(meta, headers={"Cache-Control": "no-store"})
 
-    @router.get("/{agent_id}")
+    @router.get(
+        "/{agent_id}",
+        response_class=StreamingResponse,
+        responses={200: {"content": {"application/zip": {}}}},
+    )
     async def download_agent_data(agent_id: str, request: Request):
         _require_ssh_access(request)
         lang = _resolve_lang(request)
@@ -599,6 +600,587 @@ def _agent_data_router() -> APIRouter:
             {"deleted": existed},
             headers={"Cache-Control": "no-store"},
         )
+
+    return router
+
+
+#: 插件数据单插件上限、单作用域总量上限与插件数上限。
+PLUGIN_DATA_MAX_BYTES = 16 * 1024 * 1024
+PLUGIN_DATA_QUOTA_BYTES = 64 * 1024 * 1024
+PLUGIN_DATA_MAX_PLUGINS = 200
+
+#: 插件 id 只允许字母、数字、点、下划线与短横线，长度 1–80。
+_PLUGIN_DATA_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
+
+#: 插件数据的作用域。agent 按 X-Agent-Id 隔离，global 由所有智能体共享。
+_PLUGIN_DATA_SCOPES = ("agent", "global")
+
+
+def _plugin_data_root() -> Path:
+    root = _data_dir() / "plugin_data"
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    return root
+
+
+def _plugin_data_scope_dir(scope: str, agent_id: str | None) -> Path:
+    root = _plugin_data_root()
+    if scope == "global":
+        return root / "_global"
+    digest = hashlib.sha256(str(agent_id or "").encode("utf-8")).hexdigest()[:32]
+    return root / digest
+
+
+def _plugin_data_meta_path(directory: Path, plugin_id: str) -> Path:
+    return directory / f"{plugin_id}.meta.json"
+
+
+def _plugin_data_error(
+    status_code: int,
+    code: str,
+    message: str,
+    lang: str,
+) -> HTTPException:
+    return HTTPException(
+        status_code,
+        {"code": code, "message": _t(message, lang)},
+    )
+
+
+def _plugin_data_checked_id(plugin_id: str, lang: str) -> str:
+    # 正则本身允许点号，但 "." 与 ".." 会让目标路径跳出插件目录，必须单独拒绝。
+    if (
+        not _PLUGIN_DATA_ID_RE.fullmatch(plugin_id or "")
+        or plugin_id in (".", "..")
+    ):
+        raise _plugin_data_error(400, "invalid_plugin_id", "插件标识不合法", lang)
+    return plugin_id
+
+
+def _plugin_data_checked_scope(raw: str | None, lang: str) -> str:
+    scope = (raw or "agent").strip().lower()
+    if scope not in _PLUGIN_DATA_SCOPES:
+        raise _plugin_data_error(
+            400,
+            "invalid_scope",
+            "数据作用域只能是 agent 或 global",
+            lang,
+        )
+    return scope
+
+
+def _plugin_data_agent_id(
+    request: Request,
+    lang: str,
+    *,
+    required: bool,
+) -> str | None:
+    agent_id = (request.headers.get("x-agent-id") or "").strip()
+    if not agent_id and required:
+        raise _plugin_data_error(
+            400,
+            "agent_id_required",
+            "缺少 X-Agent-Id 请求头",
+            lang,
+        )
+    return agent_id or None
+
+
+async def _validate_plugin_data_agent(request: Request, agent_id: str) -> None:
+    from qwenpaw.app.agent_context import get_agent_for_request
+
+    await get_agent_for_request(request, agent_id=agent_id)
+
+
+def _plugin_data_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(64 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_plugin_data_meta(
+    directory: Path,
+    plugin_id: str,
+    scope: str,
+) -> dict | None:
+    """读取数据文件与 ``.meta.json``，坏元数据按文件本身补齐。"""
+    path = directory / plugin_id
+    if not path.is_file():
+        return None
+    try:
+        stored = json.loads(
+            _plugin_data_meta_path(directory, plugin_id).read_text(encoding="utf-8"),
+        )
+    except (OSError, json.JSONDecodeError):
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+    state = path.stat()
+    etag = stored.get("etag")
+    if not isinstance(etag, str) or not etag:
+        etag = _plugin_data_sha256(path)
+    updated_at = stored.get("updated_at")
+    if not isinstance(updated_at, str) or not updated_at:
+        updated_at = (
+            datetime.utcfromtimestamp(state.st_mtime).isoformat(timespec="seconds")
+            + "Z"
+        )
+    return {
+        "plugin_id": plugin_id,
+        "scope": scope,
+        "size": state.st_size,
+        "etag": etag,
+        "updated_at": updated_at,
+    }
+
+
+def _plugin_data_entries(directory: Path) -> dict[str, int]:
+    """数据目录里的插件文件与大小，跳过元数据与临时文件。"""
+    entries: dict[str, int] = {}
+    if not directory.is_dir():
+        return entries
+    for child in directory.iterdir():
+        if not child.is_file():
+            continue
+        if child.name.endswith(".meta.json") or child.name.endswith(".tmp"):
+            continue
+        entries[child.name] = child.stat().st_size
+    return entries
+
+
+def _plugin_data_list_dir(directory: Path, scope: str) -> list[dict]:
+    items = []
+    for plugin_id in _plugin_data_entries(directory):
+        meta = _read_plugin_data_meta(directory, plugin_id, scope)
+        if meta is not None:
+            items.append(meta)
+    return items
+
+
+def _plugin_data_etag_values(header: str | None) -> list[str]:
+    """拆 ``If-Match`` / ``If-None-Match``，兼容 W/ 前缀与引号。"""
+    values = []
+    for part in (header or "").split(","):
+        value = part.strip()
+        if value.startswith("W/"):
+            value = value[2:].strip()
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        if value:
+            values.append(value)
+    return values
+
+
+def _write_plugin_data_file(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _write_plugin_data_meta(path: Path, meta: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(meta, ensure_ascii=False, indent=2))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _plugin_data_router() -> APIRouter:
+    """按插件保存与下发插件数据，支持 ETag 条件更新与作用域配额。"""
+    router = APIRouter(prefix="/plugin-data")
+
+    @router.get("")
+    async def list_plugin_data(request: Request):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        items = _plugin_data_list_dir(_plugin_data_scope_dir("global", None), "global")
+        agent_id = _plugin_data_agent_id(request, lang, required=False)
+        if agent_id:
+            items.extend(
+                _plugin_data_list_dir(
+                    _plugin_data_scope_dir("agent", agent_id),
+                    "agent",
+                ),
+            )
+        items.sort(key=lambda item: str(item.get("updated_at", "")), reverse=True)
+        return JSONResponse(
+            {"version": 1, "items": items},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get(
+        "/{plugin_id}",
+        response_class=StreamingResponse,
+        responses={200: {"content": {"application/octet-stream": {}}}},
+    )
+    async def get_plugin_data(
+        plugin_id: str,
+        request: Request,
+        scope: str = Query("agent"),
+    ):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        scope = _plugin_data_checked_scope(scope, lang)
+        plugin_id = _plugin_data_checked_id(plugin_id, lang)
+        agent_id = None
+        if scope == "agent":
+            agent_id = _plugin_data_agent_id(request, lang, required=True)
+            await _validate_plugin_data_agent(request, agent_id)
+        directory = _plugin_data_scope_dir(scope, agent_id)
+        meta = _read_plugin_data_meta(directory, plugin_id, scope)
+        if meta is None:
+            raise _plugin_data_error(
+                404,
+                "plugin_data_not_found",
+                "未找到该插件数据",
+                lang,
+            )
+        data_path = directory / plugin_id
+
+        def iter_data():
+            with data_path.open("rb") as handle:
+                while True:
+                    chunk = handle.read(64 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        return StreamingResponse(
+            iter_data(),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Length": str(meta["size"]),
+                "ETag": str(meta["etag"]),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @router.put("/{plugin_id}")
+    async def put_plugin_data(
+        plugin_id: str,
+        request: Request,
+        scope: str = Query("agent"),
+    ):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        scope = _plugin_data_checked_scope(scope, lang)
+        plugin_id = _plugin_data_checked_id(plugin_id, lang)
+        agent_id = None
+        if scope == "agent":
+            agent_id = _plugin_data_agent_id(request, lang, required=True)
+            await _validate_plugin_data_agent(request, agent_id)
+        length = request.headers.get("content-length")
+        if length:
+            try:
+                if int(length) > PLUGIN_DATA_MAX_BYTES:
+                    raise _plugin_data_error(
+                        413,
+                        "plugin_data_too_large",
+                        "插件数据过大",
+                        lang,
+                    )
+            except ValueError:
+                pass
+        chunks = bytearray()
+        async for chunk in request.stream():
+            chunks.extend(chunk)
+            if len(chunks) > PLUGIN_DATA_MAX_BYTES:
+                raise _plugin_data_error(
+                    413,
+                    "plugin_data_too_large",
+                    "插件数据过大",
+                    lang,
+                )
+        data = bytes(chunks)
+        directory = _plugin_data_scope_dir(scope, agent_id)
+        data_path = directory / plugin_id
+        meta_path = _plugin_data_meta_path(directory, plugin_id)
+        exists = data_path.is_file()
+        if exists:
+            current_etag = _plugin_data_sha256(data_path)
+            if_match = _plugin_data_etag_values(request.headers.get("if-match"))
+            if not if_match or (
+                current_etag not in if_match and "*" not in if_match
+            ):
+                raise _plugin_data_error(
+                    412,
+                    "plugin_data_etag_mismatch",
+                    "插件数据的 ETag 不匹配",
+                    lang,
+                )
+        entries = _plugin_data_entries(directory)
+        projected_count = len(entries) + (0 if exists else 1)
+        if projected_count > PLUGIN_DATA_MAX_PLUGINS:
+            raise _plugin_data_error(
+                413,
+                "quota_exceeded",
+                "插件数据配额已满",
+                lang,
+            )
+        used = sum(entries.values()) - (entries.get(plugin_id, 0) if exists else 0)
+        if used + len(data) > PLUGIN_DATA_QUOTA_BYTES:
+            raise _plugin_data_error(
+                413,
+                "quota_exceeded",
+                "插件数据配额已满",
+                lang,
+            )
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(directory, 0o700)
+        except OSError:
+            pass
+        _write_plugin_data_file(data_path, data)
+        meta = {
+            "plugin_id": plugin_id,
+            "scope": scope,
+            "agent_id": agent_id,
+            "size": len(data),
+            "etag": hashlib.sha256(data).hexdigest(),
+            "updated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        }
+        _write_plugin_data_meta(meta_path, meta)
+        logger.info(
+            "[plugin-data] stored plugin=%s scope=%s bytes=%s",
+            plugin_id,
+            scope,
+            len(data),
+        )
+        return JSONResponse(meta, headers={"Cache-Control": "no-store"})
+
+    @router.delete("/{plugin_id}")
+    async def delete_plugin_data(
+        plugin_id: str,
+        request: Request,
+        scope: str = Query("agent"),
+    ):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        scope = _plugin_data_checked_scope(scope, lang)
+        plugin_id = _plugin_data_checked_id(plugin_id, lang)
+        agent_id = None
+        if scope == "agent":
+            agent_id = _plugin_data_agent_id(request, lang, required=True)
+            await _validate_plugin_data_agent(request, agent_id)
+        directory = _plugin_data_scope_dir(scope, agent_id)
+        data_path = directory / plugin_id
+        deleted = data_path.is_file()
+        try:
+            data_path.unlink()
+        except OSError:
+            pass
+        try:
+            _plugin_data_meta_path(directory, plugin_id).unlink()
+        except OSError:
+            pass
+        logger.info(
+            "[plugin-data] deleted plugin=%s scope=%s existed=%s",
+            plugin_id,
+            scope,
+            deleted,
+        )
+        return JSONResponse(
+            {"deleted": deleted},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return router
+
+
+#: 数据存储里已知的数据类型。顺序即前端下拉的顺序；新增类型只追加。
+DATA_STORAGE_KINDS = ("agent", "plugin")
+
+
+def _data_storage_agent_labels() -> dict[str, str]:
+    """插件数据目录 digest -> 智能体 id 的映射。
+
+    早期插件数据没有在 meta 里记 ``agent_id``，只能按目录名反查。智能体列表
+    读不到时返回空表：旧数据无法归属，按「跳过」处理，不影响其他条目。
+    """
+    try:
+        from qwenpaw.config.utils import load_config
+
+        profiles = getattr(getattr(load_config(), "agents", None), "profiles", None) or {}
+    except Exception:  # pylint: disable=broad-except
+        return {}
+    labels = {}
+    for key, profile in profiles.items():
+        agent_id = str(getattr(profile, "id", "") or key).strip()
+        if agent_id:
+            labels[hashlib.sha256(agent_id.encode("utf-8")).hexdigest()[:32]] = agent_id
+    return labels
+
+
+def _data_storage_plugin_items() -> list[dict]:
+    """插件数据目录下的全部条目，按类型统一成数据存储的 item 形状。"""
+    root = _plugin_data_root()
+    items = []
+    if not root.is_dir():
+        return items
+    labels = None
+    for directory in root.iterdir():
+        if not directory.is_dir():
+            continue
+        if directory.name == "_global":
+            scope = "global"
+            agent_id = None
+        else:
+            scope = "agent"
+            if labels is None:
+                labels = _data_storage_agent_labels()
+            agent_id = labels.get(directory.name)
+            if not agent_id:
+                # 归属不明的旧目录不展示，避免删除时误伤其他智能体的数据。
+                continue
+        for meta in _plugin_data_list_dir(directory, scope):
+            plugin_id = str(meta.get("plugin_id", ""))
+            if not plugin_id:
+                continue
+            items.append(
+                {
+                    "kind": "plugin",
+                    "id": f"{scope}:{agent_id or ''}:{plugin_id}",
+                    "plugin_id": plugin_id,
+                    "scope": scope,
+                    "agent_id": agent_id,
+                    "label": plugin_id,
+                    "size": int(meta.get("size", 0)),
+                    "updated_at": str(meta.get("updated_at", "")),
+                },
+            )
+    return items
+
+
+def _data_router() -> APIRouter:
+    """统一的「数据存储」列表：智能体数据与插件数据。"""
+    router = APIRouter(prefix="/data")
+
+    @router.get("")
+    async def list_data(request: Request):
+        _require_ssh_access(request)
+        agent_items = []
+        root = _agent_data_root()
+        for child in root.iterdir():
+            if not child.is_dir():
+                continue
+            try:
+                meta = json.loads(
+                    (child / "meta.json").read_text(encoding="utf-8"),
+                )
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            agent_id = str(meta.get("agent_id", "")).strip()
+            if not agent_id or not (child / "bundle.zip").is_file():
+                continue
+            agent_items.append(
+                {
+                    "kind": "agent",
+                    "id": agent_id,
+                    "label": agent_id,
+                    "size": int(meta.get("size", 0)),
+                    "updated_at": str(meta.get("updated_at", "")),
+                },
+            )
+        items = agent_items + _data_storage_plugin_items()
+        items.sort(key=lambda item: str(item.get("updated_at", "")), reverse=True)
+        return JSONResponse(
+            {"version": 1, "kinds": list(DATA_STORAGE_KINDS), "items": items},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return router
+
+
+#: 插件 id 的字符集。与插件加载器接受的名字一致，同时挡掉路径分隔符与 ``..``。
+_PLUGIN_CONFIG_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+
+#: ``config.plugins.<id>`` 里由框架维护的键，不属于插件自己的配置。
+_PLUGIN_FRAMEWORK_KEYS = frozenset({"enabled"})
+
+
+def _plugin_public_config(raw: object) -> dict:
+    """去掉框架键后的插件配置。与核心 ``runtime_config()`` 同义。"""
+    if not isinstance(raw, dict):
+        return {}
+    return {key: value for key, value in raw.items() if key not in _PLUGIN_FRAMEWORK_KEYS}
+
+
+def _plugin_config_router() -> APIRouter:
+    """读取服务端 ``config.json`` 中单个插件的配置。
+
+    核心的 ``GET /api/plugins/{id}`` 只返回 id/loaded/enabled，客户端无法预填
+    配置编辑框。Bridge 与核心同进程、同用户，直接读 ``load_config()`` 即可拿到
+    ``plugins.<id>`` 整段配置，且不必经过核心的插件列表接口。
+
+    ``config.plugins`` 只记录保存过配置的插件，从未保存过的插件没有这一行。
+    这类插件仍然是已安装的，因此按插件目录判断安装状态并返回空配置；只有
+    目录与配置行都不存在时才返回 404。
+    """
+    router = APIRouter(prefix="/plugin-config")
+
+    @router.get("/{plugin_id}")
+    async def read_plugin_config(plugin_id: str, request: Request):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        if not _PLUGIN_CONFIG_ID_RE.fullmatch(plugin_id or ""):
+            raise HTTPException(
+                400,
+                {
+                    "code": "invalid_plugin_id",
+                    "message": _t("插件标识不合法", lang),
+                },
+            )
+        from qwenpaw.config.utils import get_plugins_dir, load_config
+
+        plugins = getattr(load_config(), "plugins", None) or {}
+        row = plugins.get(plugin_id) if isinstance(plugins, dict) else None
+        installed = (get_plugins_dir() / plugin_id / "plugin.json").is_file()
+        if row is None and not installed:
+            raise HTTPException(
+                404,
+                {
+                    "code": "plugin_config_not_found",
+                    "message": _t("服务端未安装该插件", lang),
+                },
+            )
+        config = _plugin_public_config(row)
+        # 配置里可能有插件写入的非 JSON 原生类型，统一走 FastAPI 的编码器。
+        payload = {
+            "version": 1,
+            "plugin_id": plugin_id,
+            "config": jsonable_encoder(config),
+            "configured": bool(config),
+        }
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     return router
 
@@ -756,150 +1338,6 @@ def _portability_router() -> APIRouter:
     return router
 
 
-class NodeBridgePushChannel(BaseChannel):
-    """把收件箱与审批事件推送到 ntfy / Bark / Telegram。
-
-    这是本插件唯一能绕开「App 进程被杀就失联」的路径：事件源与 `/events`
-    相同，发送发生在服务端，不依赖手机常驻。
-    """
-
-    channel = PUSH_CHANNEL
-    # 不需要核心为它建消息队列：本 channel 只往外推，不接收用户消息。
-    uses_manager_queue = False
-
-    def __init__(
-        self,
-        process: ProcessHandler,
-        on_reply_sent: OnReplySent = None,
-        display_config=None,
-        no_text_debounce: bool = True,
-    ) -> None:
-        super().__init__(
-            process,
-            on_reply_sent,
-            display_config=display_config,
-            no_text_debounce=no_text_debounce,
-        )
-        self._config = None
-        self._task: asyncio.Task | None = None
-        self._last_push_at = 0.0
-
-    @classmethod
-    def from_config(
-        cls,
-        process: ProcessHandler,
-        config,
-        on_reply_sent: OnReplySent = None,
-        display_config=None,
-        no_text_debounce: bool = True,
-    ) -> "NodeBridgePushChannel":
-        instance = cls(
-            process,
-            on_reply_sent,
-            display_config=display_config,
-            no_text_debounce=no_text_debounce,
-        )
-        instance._config = config
-        return instance
-
-    def _get(self, name: str, default=""):
-        return getattr(self._config, name, default) if self._config is not None else default
-
-    @property
-    def _provider(self) -> str:
-        return str(self._get("provider", "ntfy") or "ntfy").strip().lower()
-
-    @property
-    def _target(self) -> str:
-        return str(self._get("target", "") or "").strip()
-
-    async def start(self) -> None:
-        if self._task is not None and not self._task.done():
-            return
-        if not self._target:
-            logger.warning("推送 channel 未配置目标，跳过启动")
-            return
-        self._task = asyncio.create_task(self._poll_loop())
-
-    async def stop(self) -> None:
-        if self._task is None:
-            return
-        self._task.cancel()
-        try:
-            await self._task
-        except asyncio.CancelledError:
-            pass
-        self._task = None
-        logger.info("推送 channel 已停止")
-
-    async def send(self, to_handle: str, text: str, meta=None) -> None:
-        del to_handle, meta
-        await self._push("QwenPaw", text)
-
-    async def _poll_loop(self) -> None:
-        """连接内的轮询：只报「数值上升」，启动时先取一次基线。"""
-        last = await _snapshot()
-        interval = max(2.5, float(self._get("min_interval_seconds", 30) or 30))
-        while True:
-            await asyncio.sleep(5.0)
-            current = await _snapshot()
-            lines = []
-            if bool(self._get("notify_inbox", True)) and current["inbox"] > last["inbox"]:
-                lines.append(f"收件箱有 {current['inbox']} 条未读")
-            if bool(self._get("notify_approval", True)) and current["approval"] > last["approval"]:
-                lines.append(f"待审批 {current['approval']} 条")
-            if lines:
-                now = time.monotonic()
-                if now - self._last_push_at < interval:
-                    # 限流期间不推进基线：下一次 tick 仍会看到这次变化。
-                    continue
-                title = "QwenPaw 提醒"
-                text = "；".join(lines)
-                await self._push(title, text)
-                self._last_push_at = now
-            last = current
-
-    async def _push(self, title: str, text: str) -> None:
-        provider = self._provider
-        target = self._target
-        token = str(self._get("token", "") or "").strip()
-        server = str(self._get("server_url", "") or "").strip().rstrip("/")
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                if provider == "ntfy":
-                    base = server or "https://ntfy.sh"
-                    headers = {}
-                    if token:
-                        headers["Authorization"] = f"Bearer {token}"
-                    response = await client.post(
-                        f"{base}/{quote(target, safe='')}",
-                        content=f"{title}\n{text}".encode("utf-8"),
-                        headers=headers,
-                    )
-                    response.raise_for_status()
-                elif provider == "bark":
-                    base = server or "https://api.day.app"
-                    response = await client.post(
-                        f"{base}/push",
-                        json={"device_key": target, "title": title, "body": text},
-                    )
-                    response.raise_for_status()
-                elif provider == "telegram":
-                    if not token:
-                        logger.warning("Telegram 推送缺少 bot token，跳过")
-                        return
-                    response = await client.post(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={"chat_id": target, "text": f"{title}\n{text}"},
-                    )
-                    response.raise_for_status()
-                else:
-                    logger.warning("未知的推送服务 %s，跳过", provider)
-        except Exception as exc:  # pylint: disable=broad-except
-            # 不打印 URL 与 token：Telegram 的 URL 里带 token。
-            logger.warning("推送失败 provider=%s error=%s", provider, type(exc).__name__)
-
-
 # ------------------------------------------------------------------- ssh
 
 #: 同时允许的 SSH 中继连接数。SSH 只服务一个用户，4 条足够覆盖多窗口。
@@ -1049,6 +1487,453 @@ def _delete_inline_key() -> None:
         _ssh_key_path().unlink()
     except OSError:
         pass
+
+
+# ------------------------------------------------------------------- relay
+
+#: 通用 TCP 中继可配置的服务数上限。一个用户可能同时配 VNC、数据库等，16 条足够。
+RELAY_MAX_SERVICES = 16
+
+#: 通用 TCP 中继的并发连接上限。每服务与 VNC 单连接类似，不需要很多。
+RELAY_MAX_CONNECTIONS = 8
+
+#: ticket 的有效期（秒）。只用于「先取 ticket、再连 WS」的两次请求之间。
+RELAY_TICKET_TTL = 60.0
+
+#: 服务名与网络主机名的约束。服务名同时出现在 URL 路径里，必须是最小字符集。
+_RELAY_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
+_RELAY_HOST_RE = re.compile(r"^[A-Za-z0-9.:\[\]-]+$")
+
+
+class RelayServiceWrite(BaseModel):
+    """新增一条中继服务。"""
+
+    name: str = Field(description="服务名，小写字母、数字、点、下划线与短横线，1-32 字符")
+    host: str = Field(description="TCP 目标主机，例如 127.0.0.1")
+    port: int = Field(description="TCP 目标端口，1-65535")
+    label: str = Field(default="", description="显示名称，最长 64 字符；留空时使用服务名")
+
+
+class RelayServiceReplace(BaseModel):
+    """整条替换一条中继服务；``name`` 省略时沿用路径中的服务名。"""
+
+    name: str | None = Field(default=None, description="新服务名；省略时沿用路径中的服务名")
+    host: str = Field(description="TCP 目标主机，例如 127.0.0.1")
+    port: int = Field(description="TCP 目标端口，1-65535")
+    label: str = Field(default="", description="显示名称，最长 64 字符；留空时使用服务名")
+
+
+class RelayServiceItem(BaseModel):
+    """一条中继服务的对外形状。"""
+
+    name: str
+    host: str
+    port: int
+    label: str
+
+
+class RelayServiceList(BaseModel):
+    """中继服务列表。"""
+
+    version: int = 1
+    services: list[RelayServiceItem]
+
+
+class RelayServiceEnvelope(BaseModel):
+    """单条中继服务响应。"""
+
+    version: int = 1
+    service: RelayServiceItem
+
+
+#: 未过期的 ticket：ticket -> {service, client_host, expires_at}。进程内缓存即可。
+_relay_tickets: dict[str, dict] = {}
+
+#: 当前活动的中继连接数。只在事件循环内增减。
+_relay_active_connections = 0
+
+
+def _relay_settings_path() -> Path:
+    return _data_dir() / "relay_settings.json"
+
+
+def _load_relay_settings() -> dict:
+    try:
+        data = json.loads(_relay_settings_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"version": 1, "services": []}
+    if not isinstance(data, dict):
+        return {"version": 1, "services": []}
+    services = data.get("services")
+    if not isinstance(services, list):
+        services = []
+    return {"version": 1, "services": services}
+
+
+def _save_relay_settings(data: dict) -> None:
+    _atomic_write_text(
+        _relay_settings_path(),
+        json.dumps(data, ensure_ascii=False, indent=2),
+    )
+
+
+def _relay_checked_service(raw: dict, lang: str) -> dict:
+    """校验一条服务配置，返回规范化后的字典。"""
+    name = str((raw or {}).get("name", "")).strip()
+    if not _RELAY_NAME_RE.fullmatch(name):
+        raise HTTPException(
+            400,
+            {
+                "code": "invalid_relay_service",
+                "message": _t(
+                    "服务名只能是小写字母、数字、点、下划线与短横线，长度 1 到 32",
+                    lang,
+                ),
+            },
+        )
+    host = str((raw or {}).get("host", "")).strip()
+    if not host or not _RELAY_HOST_RE.fullmatch(host):
+        raise HTTPException(
+            400,
+            {
+                "code": "invalid_relay_host",
+                "message": _t("中继目标地址不合法", lang),
+            },
+        )
+    try:
+        port = int((raw or {}).get("port"))
+    except (TypeError, ValueError):
+        port = 0
+    if not 0 < port < 65536:
+        raise HTTPException(
+            400,
+            {
+                "code": "invalid_relay_port",
+                "message": _t("中继目标端口不合法", lang),
+            },
+        )
+    label = str((raw or {}).get("label", "")).strip()[:64]
+    return {"name": name, "host": host, "port": port, "label": label or name}
+
+
+def _relay_service(name: str) -> dict | None:
+    for service in _load_relay_settings().get("services", []):
+        if str(service.get("name", "")) == name:
+            return service
+    return None
+
+
+def _relay_write_services(services: list[dict]) -> None:
+    """整表落盘。调用方负责校验与去重。"""
+    _save_relay_settings({"version": 1, "services": services})
+
+
+def _relay_service_not_found(lang: str) -> HTTPException:
+    return HTTPException(
+        404,
+        {
+            "code": "relay_service_not_found",
+            "message": _t("未配置该中继服务", lang),
+        },
+    )
+
+
+def _relay_cleanup_tickets(now: float | None = None) -> None:
+    moment = time.monotonic() if now is None else now
+    for ticket in [key for key, value in _relay_tickets.items() if value["expires_at"] <= moment]:
+        _relay_tickets.pop(ticket, None)
+
+
+async def _pipe_ws_tcp(websocket: WebSocket, reader, writer) -> None:
+    """WebSocket 与 TCP 之间的双向二进制泵。
+
+    ``/ssh`` 与 ``/relay`` 共用：两边任一方向结束就取消另一方向。调用方负责
+    accept、并发上限与 finally 里的 writer 关闭。
+    """
+
+    async def socket_to_ws():
+        try:
+            while True:
+                chunk = await reader.read(16384)
+                if not chunk:
+                    break
+                await websocket.send_bytes(chunk)
+        except (WebSocketDisconnect, RuntimeError, ConnectionError):
+            pass
+
+    async def ws_to_socket():
+        try:
+            while True:
+                message = await websocket.receive()
+                if message.get("type") == "websocket.disconnect":
+                    break
+                chunk = message.get("bytes")
+                if not chunk:
+                    # 只接受二进制帧；文本帧丢弃。
+                    continue
+                writer.write(chunk)
+                await writer.drain()
+        except (WebSocketDisconnect, RuntimeError, ConnectionError):
+            pass
+
+    tasks = {asyncio.create_task(socket_to_ws()), asyncio.create_task(ws_to_socket())}
+    _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+
+def _relay_router() -> APIRouter:
+    """通用 TCP 中继：把 /relay/{service} 的 WebSocket 转发到配置的 TCP 目标。"""
+    router = APIRouter(prefix="/relay")
+
+    @router.get("/settings")
+    async def get_relay_settings(request: Request):
+        _require_ssh_access(request)
+        data = _load_relay_settings()
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    @router.put("/settings")
+    async def put_relay_settings(request: Request, body: dict):
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        services = (body or {}).get("services")
+        if not isinstance(services, list):
+            raise HTTPException(
+                400,
+                {
+                    "code": "invalid_relay_services",
+                    "message": _t("services 必须是数组", lang),
+                },
+            )
+        if len(services) > RELAY_MAX_SERVICES:
+            raise HTTPException(
+                400,
+                {
+                    "code": "too_many_relay_services",
+                    "message": _t("中继服务最多 16 条", lang),
+                },
+            )
+        checked = []
+        seen = set()
+        for raw in services:
+            service = _relay_checked_service(raw if isinstance(raw, dict) else {}, lang)
+            if service["name"] in seen:
+                raise HTTPException(
+                    400,
+                    {
+                        "code": "duplicate_relay_service",
+                        "message": _t("中继服务名重复", lang),
+                    },
+                )
+            seen.add(service["name"])
+            checked.append(service)
+        data = {"version": 1, "services": checked}
+        _save_relay_settings(data)
+        logger.info("[relay] settings saved services=%s", len(checked))
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    # ---- 单条资源端点：给 OpenAPI 调用方做增删改查 ----
+
+    @router.get("/services", response_model=RelayServiceList)
+    async def list_relay_services(request: Request):
+        """列出全部中继服务，与 ``GET /relay/settings`` 同形。"""
+        _require_ssh_access(request)
+        return JSONResponse(_load_relay_settings(), headers={"Cache-Control": "no-store"})
+
+    @router.post("/services", response_model=RelayServiceEnvelope, status_code=201)
+    async def create_relay_service(request: Request, body: RelayServiceWrite):
+        """新增一条中继服务。服务名必须唯一，总数最多 16 条。"""
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        data = _load_relay_settings()
+        services = data.get("services", [])
+        if len(services) >= RELAY_MAX_SERVICES:
+            raise HTTPException(
+                400,
+                {
+                    "code": "too_many_relay_services",
+                    "message": _t("中继服务最多 16 条", lang),
+                },
+            )
+        checked = _relay_checked_service(body.model_dump(), lang)
+        if any(str(item.get("name", "")) == checked["name"] for item in services):
+            raise HTTPException(
+                400,
+                {
+                    "code": "duplicate_relay_service",
+                    "message": _t("中继服务名重复", lang),
+                },
+            )
+        _relay_write_services(services + [checked])
+        logger.info("[relay] service created name=%s", checked["name"])
+        return JSONResponse(
+            {"version": 1, "service": checked},
+            status_code=201,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/services/{service}", response_model=RelayServiceEnvelope)
+    async def read_relay_service(service: str, request: Request):
+        """读取一条中继服务。"""
+        _require_ssh_access(request)
+        target = _relay_service(service)
+        if target is None:
+            raise _relay_service_not_found(_resolve_lang(request))
+        return JSONResponse(
+            {"version": 1, "service": target},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.put("/services/{service}", response_model=RelayServiceEnvelope)
+    async def replace_relay_service(service: str, request: Request, body: RelayServiceReplace):
+        """整条替换；``name`` 省略时沿用路径中的服务名，改名时检查重名。"""
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        services = _load_relay_settings().get("services", [])
+        index = next(
+            (position for position, item in enumerate(services) if str(item.get("name", "")) == service),
+            None,
+        )
+        if index is None:
+            raise _relay_service_not_found(lang)
+        raw = body.model_dump()
+        raw["name"] = service if body.name is None else body.name
+        checked = _relay_checked_service(raw, lang)
+        if checked["name"] != service and any(
+            str(item.get("name", "")) == checked["name"] for item in services
+        ):
+            raise HTTPException(
+                400,
+                {
+                    "code": "duplicate_relay_service",
+                    "message": _t("中继服务名重复", lang),
+                },
+            )
+        services[index] = checked
+        _relay_write_services(services)
+        logger.info("[relay] service replaced name=%s new_name=%s", service, checked["name"])
+        return JSONResponse(
+            {"version": 1, "service": checked},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.delete("/services/{service}")
+    async def delete_relay_service(service: str, request: Request):
+        """删除一条中继服务。进行中的连接不受影响。"""
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        services = _load_relay_settings().get("services", [])
+        kept = [item for item in services if str(item.get("name", "")) != service]
+        if len(kept) == len(services):
+            raise _relay_service_not_found(lang)
+        _relay_write_services(kept)
+        logger.info("[relay] service deleted name=%s", service)
+        return JSONResponse(
+            {"deleted": True, "name": service},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/{service}/ticket")
+    async def issue_relay_ticket(service: str, request: Request):
+        """签发一次性 ticket：WS 握手用，避免把长期令牌放进 URL。"""
+        _require_ssh_access(request)
+        lang = _resolve_lang(request)
+        target = _relay_service(service)
+        if target is None:
+            raise HTTPException(
+                404,
+                {
+                    "code": "relay_service_not_found",
+                    "message": _t("未配置该中继服务", lang),
+                },
+            )
+        now = time.monotonic()
+        _relay_cleanup_tickets(now)
+        ticket = secrets.token_urlsafe(32)
+        client_host = request.client.host if request.client else ""
+        _relay_tickets[ticket] = {
+            "service": service,
+            "client_host": client_host,
+            "expires_at": now + RELAY_TICKET_TTL,
+        }
+        return JSONResponse(
+            {"ticket": ticket, "expires_in": int(RELAY_TICKET_TTL), "service": service},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.websocket("/{service}")
+    async def relay_socket(websocket: WebSocket, service: str):
+        """二进制帧中继到 relay_settings.json 里配置的 host:port。
+
+        ticket 优先（URL 查询参数，60 秒一次性），也接受 Bearer/?token 以便
+        Web 控制台直接调试。只连配置里的目标，不接受客户端指定主机。
+        """
+        global _relay_active_connections  # pylint: disable=global-statement
+
+        async def reject(code: int, reason: str) -> None:
+            await websocket.accept()
+            await websocket.close(code=code, reason=reason)
+
+        client_host = websocket.client.host if websocket.client else None
+        ticket = str(websocket.query_params.get("ticket") or "").strip()
+        authorized = False
+        if ticket:
+            _relay_cleanup_tickets()
+            record = _relay_tickets.pop(ticket, None)
+            if (
+                record
+                and record["service"] == service
+                and record["client_host"] == (client_host or "")
+            ):
+                authorized = True
+            else:
+                await reject(1008, "invalid ticket")
+                return
+        if not authorized and not _ssh_access_allowed(
+            token=_ws_token(websocket),
+            client_host=client_host,
+            headers=websocket.headers,
+        ):
+            await reject(1008, "unauthorized")
+            return
+        target = _relay_service(service)
+        if target is None:
+            await reject(1008, "not configured")
+            return
+        if _relay_active_connections >= RELAY_MAX_CONNECTIONS:
+            await reject(1013, "busy")
+            return
+
+        await websocket.accept()
+        _relay_active_connections += 1
+        writer = None
+        host = str(target.get("host", ""))
+        port = int(target.get("port", 0) or 0)
+        logger.info("[relay] connected service=%s target=%s:%s", service, host, port)
+        try:
+            try:
+                reader, writer = await asyncio.open_connection(host, port)
+            except OSError:
+                logger.warning("[relay] target unreachable service=%s", service)
+                await websocket.close(code=1011, reason="target unreachable")
+                return
+            await _pipe_ws_tcp(websocket, reader, writer)
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+            _relay_active_connections -= 1
+            try:
+                await websocket.close()
+            except Exception:  # pylint: disable=broad-except
+                pass
+            logger.info("[relay] disconnected service=%s", service)
+
+    return router
 
 
 def _masked_ssh_settings() -> dict:
@@ -1446,22 +2331,6 @@ def _require_ssh_access(request: Request) -> None:
                 },
             )
         raise HTTPException(401, _t("SSH 需要登录认证", lang))
-
-
-def _require_browser_access(request: Request) -> None:
-    """浏览器端点的访问校验，策略与 SSH、pairing 相同。
-
-    修复端点会驱动服务端安装扩展资产与 NM host，属于写操作；日志端点可能含有
-    地址与内部标识。两者都不能依赖核心中间件：鉴权开关热切换时它会整段跳过。
-    开了 Web 登录时只认有效 token，没开时只放行私有/回环地址或受信任标记。
-    """
-    client_host = request.client.host if request.client else None
-    if not _ssh_access_allowed(
-        token=_http_token(request),
-        client_host=client_host,
-        headers=request.headers,
-    ):
-        raise HTTPException(401, "Browser endpoints require authentication")
 
 
 # ---------------------------------------------------------------------------
@@ -2053,44 +2922,12 @@ def _ssh_credential(lang: str = "zh") -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 浏览器控制链路：NM host 日志与修复转发
+# 日志尾部读取
 # ---------------------------------------------------------------------------
 
-#: 客户端不传 lines 时返回多少行。
-BROWSER_LOG_DEFAULT_LINES = 200
-
-#: 单次最多返回多少行。日志可能很大，这里只截尾部。
-BROWSER_LOG_MAX_LINES = 2000
-
-#: 从文件尾部最多读多少字节。2000 行正常日志远小于这个值；设上限是为了避免
+#: 从文件尾部最多读多少字节。正常日志远小于这个值；设上限是为了避免
 #: 一份几百 MB 的日志把内存吃满。
-BROWSER_LOG_MAX_BYTES = 512 * 1024
-
-#: 日志相对 ``WORKING_DIR`` 的位置，由官方 NM host 写入。
-BROWSER_LOG_RELATIVE = ("logs", "nm-host.log")
-
-#: 官方 chrome 插件的 id，用于判断「插件是否已安装」与从目录取安装地址。
-CHROME_PLUGIN_ID = "chrome"
-
-#: 修复转发的目标。首选核心文档与插件源码确认的 ``/api/chrome/setup``；
-#: 插件路由由 ``register_http_router(prefix)`` 挂在 ``/api`` + prefix 下，
-#: 若该插件把 prefix 写成 ``/plugins/chrome``，则实际路径是后者，故留一个回退。
-CHROME_SETUP_PATHS = ("/api/chrome/setup", "/api/plugins/chrome/setup")
-
-#: 转发体。``unpacked`` 表示就地加载扩展目录，不写入 Chrome 商店扩展。
-CHROME_SETUP_BODY = {"install_mode": "unpacked", "reset": False}
-
-CHROME_PLUGINS_PATH = "/api/plugins"
-CHROME_CATALOG_PATH = "/api/plugins/catalog"
-
-#: ``POST /browser/repair`` 只接受的动作。其余一律 400。
-BROWSER_REPAIR_ACTIONS = ("setup",)
-
-#: 插件与核心同进程，走回环即可；端口读不到时才回落到核心的默认值。
-DEFAULT_API_PORT = 8088
-
-#: 自请求超时。setup 要落盘扩展资产与 NM host，比普通读接口慢。
-SELF_REQUEST_TIMEOUT = 20.0
+LOG_TAIL_MAX_BYTES = 512 * 1024
 
 #: 脱敏替换结果。要求可逆性为零：原文一旦匹配就整体丢弃。
 REDACTED = "***"
@@ -2122,24 +2959,6 @@ _REDACT_PAIR = re.compile(
 )
 
 
-def _working_dir() -> Path:
-    """服务端工作目录。日志写在它下面，而不是 ``Path.home()``。
-
-    ``WORKING_DIR`` 会跟随 ``QWENPAW_WORKING_DIR`` 或历史安装目录 ``~/.copaw``，
-    直接拼 ``~/.qwenpaw`` 在这两种部署里会读错文件。
-    """
-    try:
-        from qwenpaw.constant import WORKING_DIR
-
-        return Path(WORKING_DIR)
-    except Exception:  # pylint: disable=broad-except
-        return Path.home() / ".qwenpaw"
-
-
-def _nm_host_log_path() -> Path:
-    return _working_dir().joinpath(*BROWSER_LOG_RELATIVE)
-
-
 def _sanitize_log_line(line: str) -> str:
     """按行脱敏。**只用于返回值，不用于日志**。
 
@@ -2157,13 +2976,13 @@ def _sanitize_log_line(line: str) -> str:
 def _tail_log_lines(path: Path, limit: int) -> tuple[list[str], bool]:
     """读文件末尾最多 ``limit`` 行，返回 ``(行, 是否被截断)``。
 
-    只从尾部读 ``BROWSER_LOG_MAX_BYTES`` 字节：按行遍历整份日志在日志轮转
+    只从尾部读 ``LOG_TAIL_MAX_BYTES`` 字节：按行遍历整份日志在日志轮转
     之前会一次吃掉几百 MB。从中间开始时首行可能是半行，丢弃。
     """
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
-        read_size = min(size, BROWSER_LOG_MAX_BYTES)
+        read_size = min(size, LOG_TAIL_MAX_BYTES)
         handle.seek(size - read_size)
         raw = handle.read(read_size)
 
@@ -2177,289 +2996,9 @@ def _tail_log_lines(path: Path, limit: int) -> tuple[list[str], bool]:
     return lines, truncated
 
 
-def _read_nm_host_log(limit: int) -> dict:
-    """返回给客户端的日志形状。文件不存在时抛 ``FileNotFoundError``。"""
-    path = _nm_host_log_path()
-    if not path.is_file():
-        raise FileNotFoundError(str(path))
-    lines, truncated = _tail_log_lines(path, limit)
-    return {
-        "lines": [_sanitize_log_line(line) for line in lines],
-        "truncated": truncated,
-        "path": str(path),
-    }
-
-
-def _server_api_base() -> str:
-    """本机核心 API 的基地址，主机固定回环。
-
-    端口优先取核心进程内的 ``read_last_api()``：CLI 与桌面壳启动时都会
-    ``write_last_api``，与 ``/api/ws/chrome`` 的解析方式一致。取不到时再读环境
-    变量，最后才回落到 8088。主机不用 ``read_last_api`` 里的绑定地址：那是
-    ``0.0.0.0`` 或某块网卡，走回环既确定又不需要经过网卡。
-    """
-    port = None
-    try:
-        from qwenpaw.config.utils import read_last_api
-
-        info = read_last_api()
-        if info:
-            port = int(info[1])
-    except Exception:  # pylint: disable=broad-except
-        port = None
-    if port is None or not 0 < port < 65536:
-        port = None
-        for name in ("QWENPAW_API_PORT", "QWENPAW_PORT"):
-            raw = os.environ.get(name, "").strip()
-            if not raw:
-                continue
-            try:
-                candidate = int(raw)
-            except ValueError:
-                continue
-            if 0 < candidate < 65536:
-                port = candidate
-                break
-    if port is None:
-        port = DEFAULT_API_PORT
-    return f"http://127.0.0.1:{port}"
-
-
-def _self_headers(request: Request) -> dict:
-    """自请求的头部。
-
-    同一个 token 原样转发给 chrome 插件的路由：核心的 ``AuthMiddleware`` 会再验一次，
-    换成一个内部凭据等于绕过调用方的权限。未开鉴权时改发受信任标记，与
-    ``X-QwenPaw-Trusted-Host`` 的既有语义一致——该标记由客户端显式确认后携带。
-    """
-    headers = {"accept": "application/json"}
-    token = _http_token(request)
-    if token:
-        headers["authorization"] = f"Bearer {token}"
-    agent_id = str(request.headers.get("x-agent-id", "")).strip()
-    if agent_id:
-        headers["x-agent-id"] = agent_id
-    return headers
-
-
-async def _self_request(
-    method: str,
-    path: str,
-    *,
-    headers: dict | None = None,
-    json_body: dict | None = None,
-) -> httpx.Response:
-    """向本机核心发一次请求。
-
-    ``trust_env=False``：环境里的 ``HTTP_PROXY`` 会让回环请求绕到代理，
-    表现为「端口通但读不到插件路由」。
-    """
-    async with httpx.AsyncClient(
-        timeout=SELF_REQUEST_TIMEOUT,
-        trust_env=False,
-    ) as client:
-        return await client.request(
-            method,
-            _server_api_base() + path,
-            headers=headers or {},
-            json=json_body,
-        )
-
-
 def _version_key(version: str) -> tuple:
     """把 ``0.1.1`` 变成可比较的元组；非数字段直接忽略。"""
     return tuple(int(part) for part in re.findall(r"\d+", version or "")[:4])
-
-
-async def _chrome_plugin_listed(headers: dict) -> bool | None:
-    """``/api/plugins`` 里是否有 id 为 ``chrome`` 的插件。
-
-    返回 ``None`` 表示问不出来（核心异常或非 200），调用方不能据此断言未安装。
-    """
-    try:
-        response = await _self_request("GET", CHROME_PLUGINS_PATH, headers=headers)
-    except httpx.HTTPError:
-        return None
-    if response.status_code != 200:
-        return None
-    try:
-        payload = response.json()
-    except ValueError:
-        return None
-    entries = payload if isinstance(payload, list) else payload.get("plugins", [])
-    if not isinstance(entries, list):
-        return None
-    return any(
-        isinstance(item, dict) and str(item.get("id", "")).strip() == CHROME_PLUGIN_ID
-        for item in entries
-    )
-
-
-async def _chrome_install_url(headers: dict) -> str:
-    """从插件目录取 chrome 的安装地址，取不到返回空串。
-
-    目录里可能同时有多个版本（实测 0.1.0 与 0.1.1），取版本号最大的那条；
-    不编造地址，也不回落到 GitHub 或官网链接。
-    """
-    try:
-        response = await _self_request("GET", CHROME_CATALOG_PATH, headers=headers)
-    except httpx.HTTPError:
-        return ""
-    if response.status_code != 200:
-        return ""
-    try:
-        payload = response.json()
-    except ValueError:
-        return ""
-    entries = payload.get("plugins", []) if isinstance(payload, dict) else []
-    if not isinstance(entries, list):
-        return ""
-    candidates = [
-        item
-        for item in entries
-        if isinstance(item, dict)
-        and str(item.get("plugin_id", "")).strip() == CHROME_PLUGIN_ID
-    ]
-    if not candidates:
-        return ""
-    newest = max(
-        candidates,
-        key=lambda item: _version_key(str(item.get("version", ""))),
-    )
-    return str(newest.get("install_url", "")).strip()
-
-
-#: 插件路由「不存在」的状态码。核心对未匹配的路径按方法区分：GET 回 404，
-#: 其余方法回 405（实测 2.3.0.post1：``POST /api/nope-nope`` 是 405）。两者都
-#: 说明目标路由没挂上，只凭 404 判断会把「插件未安装」误报成「转发失败」。
-_ROUTE_MISSING_STATUS = (404, 405)
-
-
-def _unavailable(detail: str = "") -> HTTPException:
-    return HTTPException(
-        502,
-        detail={
-            "code": "bridge_endpoint_unavailable",
-            "message": detail or "无法连接核心的 Chrome 插件路由",
-        },
-    )
-
-
-async def _forward_chrome_setup(headers: dict) -> dict:
-    """把 ``setup`` 转发给 chrome 插件，返回客户端可见的结果。
-
-    路由缺失与「路径不存在」在核心里是同一种返回（见 ``_ROUTE_MISSING_STATUS``），
-    只能再用 ``/api/plugins`` 确认插件是否安装。插件在列表里但路由仍缺失，说明
-    是前缀或方法变了，回 ``bridge_endpoint_unavailable``。
-    """
-    response = None
-    for path in CHROME_SETUP_PATHS:
-        try:
-            response = await _self_request(
-                "POST",
-                path,
-                headers=headers,
-                json_body=dict(CHROME_SETUP_BODY),
-            )
-        except httpx.HTTPError as exc:
-            logger.warning(
-                "browser repair: forward to %s failed (%s)",
-                path,
-                type(exc).__name__,
-            )
-            raise _unavailable() from exc
-        if response.status_code not in _ROUTE_MISSING_STATUS:
-            break
-
-    if response is None:
-        # 候选列表为空属于编码错误，按端点不可用处理，不把空指针带出去。
-        raise _unavailable()
-    if response.status_code in _ROUTE_MISSING_STATUS:
-        listed = await _chrome_plugin_listed(headers)
-        if listed:
-            raise _unavailable("Chrome 插件已安装，但 /setup 路由不存在")
-        install_url = "" if listed is None else await _chrome_install_url(headers)
-        raise HTTPException(
-            409,
-            detail={
-                "code": "chrome_plugin_missing",
-                "message": "服务端未安装官方 Chrome 插件，安装后才能执行修复",
-                "install_url": install_url,
-            },
-        )
-    if response.status_code >= 300:
-        logger.warning(
-            "browser repair: chrome setup returned %s",
-            response.status_code,
-        )
-        raise _unavailable(f"Chrome 插件返回 HTTP {response.status_code}")
-
-    try:
-        result = response.json()
-    except ValueError:
-        result = response.text[:2000]
-    return {"ok": True, "action": "setup", "result": result}
-
-
-def _browser_router() -> APIRouter:
-    """浏览器控制链路的两条端点。
-
-    只补核心没有的能力：状态与自测走核心的 ``/api/browser/chrome/*``，
-    这里不重复代转；安装与修复的正主是官方 chrome 插件。
-    """
-    router = APIRouter(prefix="/browser")
-
-    @router.get("/logs")
-    async def browser_logs(
-        request: Request,
-        lines: int = Query(
-            BROWSER_LOG_DEFAULT_LINES,
-            ge=1,
-            le=BROWSER_LOG_MAX_LINES,
-            description="返回尾部多少行",
-        ),
-    ):
-        """读 NM host 日志尾部，按行脱敏。
-
-        文件不存在时回 404 ``log_not_found``：这是「扩展/宿主还没跑过」的正常
-        状态，不是插件故障。``truncated`` 表示文件比返回的内容更长。
-        """
-        _require_browser_access(request)
-        logger.info("browser logs read requested lines=%s", lines)
-        try:
-            payload = _read_nm_host_log(lines)
-        except FileNotFoundError as exc:
-            raise HTTPException(
-                404,
-                detail={
-                    "code": "log_not_found",
-                    "message": "未找到 NM host 日志",
-                },
-            ) from exc
-        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
-
-    @router.post("/repair")
-    async def browser_repair(request: Request, body: dict):
-        """只接受白名单动作 ``setup``，转发给官方 chrome 插件。
-
-        不把客户端给的路径或参数透传到核心；转发体固定为 ``install_mode=unpacked``
-        且 ``reset=false``，重复调用是幂等的。
-        """
-        _require_browser_access(request)
-        action = str((body or {}).get("action", "")).strip()
-        if action not in BROWSER_REPAIR_ACTIONS:
-            raise HTTPException(
-                400,
-                detail={
-                    "code": "unsupported_action",
-                    "message": "仅支持 action=setup",
-                },
-            )
-        logger.info("browser repair action=%s", action)
-        result = await _forward_chrome_setup(_self_headers(request))
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
-
-    return router
 
 
 # ---------------------------------------------------------------------------
@@ -2796,6 +3335,59 @@ def _require_update_access(request: Request) -> None:
         raise HTTPException(401, "Update endpoints require authentication")
 
 
+#: 生成出的 OpenAPI 文档。按插件版本缓存：路由在 register 时固定，版本不变就不重算。
+_openapi_cache: dict[str, dict] = {}
+
+
+def _build_openapi_document(router: APIRouter, plugin_version: str) -> dict:
+    """把插件自己的 router 包进一个临时 FastAPI 应用，生成 OpenAPI 文档。
+
+    核心的 ``/openapi.json`` 默认不对外（``QWENPAW_OPENAPI_DOCS`` 关闭），
+    而 QwenPaw Node 插件需要一个稳定的契约来源。临时应用不注册任何生命周期，
+    也不暴露 doc 页面，只用来调用 ``app.openapi()``。
+
+    FastAPI 不把 WebSocket 路由写进 schema，因此 ``/ssh`` 与 ``/relay/{service}``
+    由这里补 ``x-websocket`` 扩展，客户端插件据此识别可用的流式端点。
+    """
+    from fastapi import FastAPI
+
+    app = FastAPI(
+        title="QwenPaw Node Bridge",
+        version=plugin_version or "0.0.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.include_router(router, prefix="/api" + ROUTE_PREFIX)
+    document = app.openapi()
+    paths = document.setdefault("paths", {})
+    paths["/api" + ROUTE_PREFIX + "/ssh"] = {
+        "x-websocket": {
+            "summary": "SSH 中继（二进制帧）",
+            "description": (
+                "把 WebSocket 二进制帧转发到 ssh_settings.json 配置的 host:port。"
+                "认证用 Bearer 头或 ?token=；关闭码 1008 未授权/未配置，"
+                "1011 目标不可达，1013 并发已满。"
+            ),
+            "protocol": "websocket",
+            "frames": "binary",
+        },
+    }
+    paths["/api" + ROUTE_PREFIX + "/relay/{service}"] = {
+        "x-websocket": {
+            "summary": "通用 TCP 中继（二进制帧）",
+            "description": (
+                "把 WebSocket 二进制帧转发到 relay_settings.json 中该 service 的 "
+                "host:port。优先用 POST /relay/{service}/ticket 换取的一次性 ticket"
+                "（60 秒，绑定来源），也接受 Bearer/?token=。关闭码 1008/1011/1013。"
+            ),
+            "protocol": "websocket",
+            "frames": "binary",
+        },
+    }
+    return document
+
+
 def _update_router(plugin_version: str) -> APIRouter:
     """更新检查的四条端点。
 
@@ -2946,7 +3538,11 @@ class BridgePlugin:
             next_cursor = cursor + len(window) if len(items) > cursor + limit else None
             return {"items": window, "next_cursor": next_cursor, "total": total}
 
-        @router.get("/events")
+        @router.get(
+            "/events",
+            response_class=StreamingResponse,
+            responses={200: {"content": {"text/event-stream": {}}}},
+        )
         async def events(request: Request):
             """事件流（SSE）。
 
@@ -3135,50 +3731,7 @@ class BridgePlugin:
                     await websocket.close(code=1011, reason="target unreachable")
                     return
 
-                async def socket_to_ws():
-                    try:
-                        while True:
-                            chunk = await reader.read(16384)
-                            if not chunk:
-                                break
-                            await websocket.send_bytes(chunk)
-                    except (
-                        WebSocketDisconnect,
-                        RuntimeError,
-                        ConnectionError,
-                    ):
-                        pass
-
-                async def ws_to_socket():
-                    try:
-                        while True:
-                            message = await websocket.receive()
-                            if message.get("type") == "websocket.disconnect":
-                                break
-                            chunk = message.get("bytes")
-                            if not chunk:
-                                # 只接受二进制帧；文本帧丢弃。
-                                continue
-                            writer.write(chunk)
-                            await writer.drain()
-                    except (
-                        WebSocketDisconnect,
-                        RuntimeError,
-                        ConnectionError,
-                    ):
-                        pass
-
-                tasks = {
-                    asyncio.create_task(socket_to_ws()),
-                    asyncio.create_task(ws_to_socket()),
-                }
-                _, pending = await asyncio.wait(
-                    tasks,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+                await _pipe_ws_tcp(websocket, reader, writer)
             finally:
                 if writer is not None:
                     writer.close()
@@ -3374,61 +3927,30 @@ class BridgePlugin:
             )
 
         router.include_router(_agent_data_router())
+        router.include_router(_plugin_data_router())
+        router.include_router(_data_router())
+        router.include_router(_relay_router())
+        router.include_router(_plugin_config_router())
         router.include_router(_portability_router())
-        router.include_router(_browser_router())
         # 版本读 manifest，与 /info 的 plugin_version 同源。
         plugin_version = str(api.manifest.get("version", ""))
         router.include_router(_update_router(plugin_version))
+
+        @router.get("/openapi.json")
+        async def openapi_document(request: Request):
+            """本插件的 OpenAPI 文档。
+
+            与核心的 ``/openapi.json`` 无关；后者默认关闭，且不会包含插件路由。
+            要求登录或受信任来源，避免把内部端点形状暴露给公网匿名请求。
+            """
+            _require_ssh_access(request)
+            cached = _openapi_cache.get(plugin_version)
+            if cached is None:
+                cached = _build_openapi_document(router, plugin_version)
+                _openapi_cache[plugin_version] = cached
+            return JSONResponse(cached, headers={"Cache-Control": "no-store"})
+
         api.register_http_router(router, prefix=ROUTE_PREFIX)
-        api.register_channel(
-            channel_class=NodeBridgePushChannel,
-            label="QwenPaw Node 推送",
-            description="把收件箱与审批事件推送到 ntfy / Bark / Telegram",
-            config_fields=[
-                {
-                    "name": "provider",
-                    "label": "推送服务",
-                    "type": "select",
-                    "options": ["ntfy", "bark", "telegram"],
-                    "required": True,
-                    "default": "ntfy",
-                },
-                {
-                    "name": "target",
-                    "label": "目标（ntfy 主题 / Bark Key / Telegram chat id）",
-                    "type": "text",
-                    "required": True,
-                },
-                {
-                    "name": "token",
-                    "label": "令牌（ntfy 或 Telegram 需要时填写）",
-                    "type": "password",
-                },
-                {
-                    "name": "server_url",
-                    "label": "服务地址（自建服务时填写）",
-                    "type": "text",
-                },
-                {
-                    "name": "notify_inbox",
-                    "label": "推送收件箱未读",
-                    "type": "switch",
-                    "default": True,
-                },
-                {
-                    "name": "notify_approval",
-                    "label": "推送待审批",
-                    "type": "switch",
-                    "default": True,
-                },
-                {
-                    "name": "min_interval_seconds",
-                    "label": "最短推送间隔（秒）",
-                    "type": "number",
-                    "default": 30,
-                },
-            ],
-        )
         # 更新检查的定时任务挂在插件生命周期上。热重载会重新执行本模块：
         # 卸载时 registry 先跑一次 shutdown hook 取消旧任务，新模块再起新任务，
         # 因此不会出现两个循环同时写状态文件。

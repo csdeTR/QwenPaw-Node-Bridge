@@ -22,7 +22,7 @@ UI_PATH = ROOT_DIR / "ui" / "index.js"
 
 CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
-SECTION = re.compile(r"const (EN_[A-Z]+) = \{(.*?)\n\};", re.S)
+SECTION = re.compile(r"const (EN_[A-Z_]+) = \{(.*?)\n\};", re.S)
 ENTRY = re.compile(r'"([^"\n]+)"\s*:\s*"((?:[^"\\\n]|\\.)*)"')
 STRING_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 MESSAGE_CALL = re.compile(r"message\.(success|error|info|warning)\(")
@@ -128,6 +128,20 @@ class MessageCallTest(unittest.TestCase):
                 CJK.search(argument),
                 f"message.{method} 直接写了中文字面量：{argument!r}",
             )
+
+    def test_paragraphs_use_normal_color(self):
+        # 整段说明是正文，不是辅助信息；灰色只留给 hint、加载中与空态。
+        for match in re.finditer(r"h\(\s*Paragraph,\s*\{([^}]*)\}", self.source):
+            self.assertNotIn(
+                '"secondary"',
+                match.group(1),
+                "段落说明不应使用 type: secondary",
+            )
+
+    def test_no_hand_written_opacity(self):
+        # 灰色统一走 antd 的 type="secondary"，手写 opacity 会随主题失效。
+        self.assertNotIn("opacity: 0.72", self.source)
+        self.assertNotIn("opacity: 0.65", self.source)
 
     def test_current_lang_maps_english_prefix(self):
         self.assertIn('if (lang.startsWith("en")) return "en";', self.source)

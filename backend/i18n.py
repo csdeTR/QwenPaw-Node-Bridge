@@ -149,6 +149,36 @@ EN_AGENT_DATA = {
     "未找到该智能体的本地数据": "No local data found for this agent",
 }
 
+#: 插件数据 OpenAPI。
+EN_PLUGIN_DATA = {
+    "插件标识不合法": "Invalid plugin id",
+    "数据作用域只能是 agent 或 global": (
+        "The data scope must be agent or global"
+    ),
+    "缺少 X-Agent-Id 请求头": "The X-Agent-Id header is required",
+    "未找到该插件数据": "Plugin data not found",
+    "插件数据的 ETag 不匹配": "The plugin data ETag does not match",
+    "插件数据过大": "The plugin data is too large",
+    "插件数据配额已满": "The plugin data quota is exhausted",
+}
+
+#: 插件配置读取。
+EN_PLUGIN_CONFIG = {
+    "服务端未安装该插件": "The server does not have this plugin installed",
+}
+
+#: 通用 TCP 中继。
+EN_RELAY = {
+    "服务名只能是小写字母、数字、点、下划线与短横线，长度 1 到 32":
+        "Service names allow lowercase letters, digits, dots, underscores and hyphens, length 1-32",
+    "中继目标地址不合法": "Invalid relay target host",
+    "中继目标端口不合法": "Invalid relay target port",
+    "services 必须是数组": "services must be an array",
+    "中继服务最多 16 条": "At most 16 relay services",
+    "中继服务名重复": "Duplicate relay service name",
+    "未配置该中继服务": "Relay service is not configured",
+}
+
 #: 语言设置。
 EN_LANGUAGE = {
     "不支持的语言": "Unsupported language",
@@ -163,6 +193,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         **EN_TRUSTED,
         **EN_UPDATE,
         **EN_AGENT_DATA,
+        **EN_PLUGIN_DATA,
+        **EN_PLUGIN_CONFIG,
+        **EN_RELAY,
         **EN_LANGUAGE,
     },
 }

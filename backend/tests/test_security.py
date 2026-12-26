@@ -8,8 +8,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from starlette.requests import Request
-
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
@@ -209,20 +207,6 @@ class FileModeTest(unittest.TestCase):
                 stat.S_IMODE((root / name).stat().st_mode),
                 name,
             )
-
-
-class SelfHeadersTest(unittest.TestCase):
-    def test_does_not_forward_trusted_header(self):
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/",
-            "headers": [(b"x-qwenpaw-trusted-host", b"1")],
-            "query_string": b"",
-            "client": ("8.8.8.8", 12345),
-        }
-        headers = main._self_headers(Request(scope))
-        self.assertNotIn("x-qwenpaw-trusted-host", headers)
 
 
 if __name__ == "__main__":

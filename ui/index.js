@@ -149,22 +149,20 @@ const EN_SSH = {
   "服务端已有路径": "Existing server path",
   "粘贴私钥": "Paste private key",
   "私钥路径": "Private key path",
-  "当前私钥已配置；修改路径后保存即生效。":
-    "A private key is configured; changing the path takes effect on save.",
+  "当前私钥已配置": "A private key is configured",
   "例如 ~/.ssh/id_ed25519": "For example ~/.ssh/id_ed25519",
   "私钥内容": "Private key content",
   "留空表示不修改。粘贴方式会以 0600 权限写入插件数据目录。":
     "Leave blank to keep the current key. Pasted keys are written to the plugin data directory with 0600 permissions.",
   "私钥口令": "Key passphrase",
-  "当前口令已配置；留空表示不修改。":
-    "A passphrase is configured; leave blank to keep it.",
-  "私钥没有口令时留空。": "Leave blank if the key has no passphrase.",
+  "当前口令已配置": "A passphrase is configured",
+  "留空表示不修改。": "Leave blank to keep the current value.",
   "已配置": "Configured",
   "未配置": "Not configured",
   "登录密码": "Login password",
-  "当前密码已配置；留空表示不修改。":
-    "A password is configured; leave blank to keep it.",
-  "保存后不会回显。": "It is never shown again after saving.",
+  "当前密码已配置": "A password is configured",
+  "留空表示不修改。保存后不会回显。":
+    "Leave blank to keep the current password. It is never shown again after saving.",
   "目标已配置：{target}": "Target configured: {target}",
   "目标尚未配置。": "The target is not configured yet.",
   "（未填用户名）": "(no username)",
@@ -197,9 +195,7 @@ const EN_LOGS = {
   "全部": "All",
   "设置": "Settings",
   "配对": "Pairing",
-  "浏览器": "Browser",
   "更新": "Update",
-  "推送": "Push",
   "其他": "Other",
   "显示 {visible} / {total} 行": "Showing {visible} / {total} lines",
   "（已截断）": " (truncated)",
@@ -231,18 +227,40 @@ const EN_LANGUAGE = {
     "The language only affects the Bridge's own messages and settings page, not the QwenPaw console.",
 };
 
-const EN_AGENT_DATA = {
+const EN_DATA_STORAGE = {
+  "数据存储": "Data storage",
+  "查看 Bridge 保存的智能体数据与插件数据。":
+    "View agent data and plugin data saved by the Bridge.",
+  "读取数据存储失败": "Failed to load data storage",
+  "还没有保存任何数据": "No data has been saved yet",
+  "当前筛选条件下没有数据": "No data matches the current filter",
+  "全部类型": "All types",
+  "全部插件": "All plugins",
   "智能体数据": "Agent data",
-  "管理客户端上传到服务端的智能体本地数据包。":
-    "Manage agent local data bundles uploaded to the server.",
-  "读取智能体数据失败": "Failed to load agent data",
-  "还没有保存任何智能体数据": "No agent data has been saved yet",
+  "插件数据": "Plugin data",
   "删除智能体数据": "Delete agent data",
+  "删除插件数据": "Delete plugin data",
   "将删除 {agent} 在服务端保存的本地数据。":
     "This will delete the local data saved on the server for {agent}.",
+  "将删除插件 {plugin} 在服务端保存的数据。":
+    "This will delete the data saved on the server for plugin {plugin}.",
   "已删除智能体数据": "Agent data deleted",
+  "已删除插件数据": "Plugin data deleted",
+  "智能体 {agent}": "Agent {agent}",
   "大小 {size}": "Size {size}",
   "更新于 {time}": "Updated {time}",
+};
+
+const EN_RELAY = {
+  "TCP 中继": "TCP relay",
+  "配置 VNC 等普通 TCP 服务，客户端插件经 WebSocket 转发。":
+    "Configure plain TCP services such as VNC; client plugins forward over WebSocket.",
+  "客户端插件可通过 OpenAPI 读取本插件的端点，并用一次性 ticket 连接 /relay/{服务名}，把二进制帧转发到这里的 TCP 目标。例如远程桌面插件可把 VNC 画面接到主机。":
+    "Client plugins can read this plugin's OpenAPI, connect to /relay/{service} with a one-time ticket and forward binary frames to the TCP target here. For example, a remote desktop plugin can reach the host over VNC.",
+  "服务名": "Service name",
+  "显示名称": "Display name",
+  "添加服务": "Add service",
+  "中继设置已保存": "Relay settings saved",
 };
 
 const EN_ABOUT = {
@@ -272,7 +290,7 @@ const EN_ABOUT = {
   "Console 提示": "Console notice",
   "打开控制台时，若有新版本会弹一次轻提示。":
     "Show a one-off notice when the console opens and a new version exists.",
-  "QP Node 提示": "QP Node notice",
+  "QwenPaw Node 提示": "QwenPaw Node notice",
   "客户端读取同一份状态，按此开关决定是否提示。":
     "The app reads the same state and decides by this switch whether to notify.",
   "检查更新": "Check for updates",
@@ -297,7 +315,8 @@ const TRANSLATIONS = {
     ...EN_LOGS,
     ...EN_UPDATE,
     ...EN_LANGUAGE,
-    ...EN_AGENT_DATA,
+    ...EN_DATA_STORAGE,
+    ...EN_RELAY,
     ...EN_ABOUT,
   },
 };
@@ -346,6 +365,7 @@ const TEXT_PROPS = new Set([
   "description",
   "placeholder",
   "hint",
+  "status",
   "message",
   "text",
   "okText",
@@ -403,11 +423,13 @@ const UPDATE_ZIP_URL =
   "https://github.com/csdeTR/QwenPaw-Node-Bridge/releases/latest/download/qwenpaw-node-bridge.zip";
 const MARKETPLACE_PLUGINS_PATH = "/settings/marketplace?tab=plugins";
 const AGENT_DATA_PATH = "/plugins/qwenpaw-node-bridge/agent-data";
+const DATA_PATH = "/plugins/qwenpaw-node-bridge/data";
+const RELAY_SETTINGS_PATH = "/plugins/qwenpaw-node-bridge/relay/settings";
 const TRUSTED_ADDRESSES_PATH = "/plugins/qwenpaw-node-bridge/trusted-addresses";
 const LANGUAGE_PATH = "/plugins/qwenpaw-node-bridge/language";
 
-async function request(path, method, body) {
-  const headers = {};
+async function request(path, method, body, extraHeaders) {
+  const headers = Object.assign({}, extraHeaders || {});
   const token = host.getApiToken ? host.getApiToken() : "";
   if (token) headers.Authorization = "Bearer " + token;
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -465,10 +487,167 @@ function Field(props) {
     "div",
     { style: { marginBottom: 16 } },
     h("div", { style: { marginBottom: 6, fontWeight: 500 } }, props.label),
+    props.status
+      ? h(
+          Text,
+          { strong: true, style: { display: "block", marginBottom: 6, fontSize: 12 } },
+          props.status,
+        )
+      : null,
     props.children,
     props.hint
       ? h(Text, { type: "secondary", style: { display: "block", marginTop: 4, fontSize: 12 } }, props.hint)
       : null,
+  );
+}
+
+/** TCP 中继：给客户端插件提供 VNC 等普通 TCP 服务的 WebSocket 通道。 */
+function RelaySettingsPanel() {
+  const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [services, setServices] = React.useState([]);
+
+  const load = React.useCallback(() => {
+    setLoading(true);
+    setError("");
+    request(RELAY_SETTINGS_PATH, "GET")
+      .then((data) => setServices(Array.isArray(data.services) ? data.services : []))
+      .catch((err) => setError(String(err.message || err)))
+      .finally(() => setLoading(false));
+  }, []);
+
+  React.useEffect(() => {
+    load();
+  }, [load]);
+
+  const update = (index, patch) => {
+    setServices((current) =>
+      current.map((item, position) => (position === index ? { ...item, ...patch } : item)),
+    );
+  };
+
+  const add = () => {
+    setServices((current) =>
+      current.concat({ name: "", host: "127.0.0.1", port: 5900, label: "" }),
+    );
+  };
+
+  const remove = (index) => {
+    setServices((current) => current.filter((_, position) => position !== index));
+  };
+
+  async function save() {
+    setError("");
+    setSaving(true);
+    try {
+      const data = await request(RELAY_SETTINGS_PATH, "PUT", {
+        services: services.map((item) => ({
+          name: String(item.name || "").trim(),
+          host: String(item.host || "").trim(),
+          port: Number(item.port) || 0,
+          label: String(item.label || "").trim(),
+        })),
+      });
+      setServices(Array.isArray(data.services) ? data.services : []);
+      message.success(t("中继设置已保存"));
+    } catch (err) {
+      setError(String(err.message || err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) {
+    return h("div", null, h(Text, { type: "secondary" }, "正在读取设置…"));
+  }
+
+  return h(
+    "div",
+    null,
+    error
+      ? h(Alert, {
+          type: "error",
+          showIcon: true,
+          style: { marginBottom: 16 },
+          message: error,
+        })
+      : null,
+    h(
+      Paragraph,
+      null,
+      "客户端插件可通过 OpenAPI 读取本插件的端点，并用一次性 ticket 连接 /relay/{服务名}，把二进制帧转发到这里的 TCP 目标。例如远程桌面插件可把 VNC 画面接到主机。",
+    ),
+    h(
+      Space,
+      { direction: "vertical", size: 12, style: { width: "100%" } },
+      ...services.map((item, index) =>
+        h(
+          "div",
+          {
+            key: index,
+            style: {
+              display: "flex",
+              gap: 8,
+              alignItems: "flex-end",
+              flexWrap: "wrap",
+              padding: "8px 12px",
+              border: "1px solid rgba(128,128,128,0.25)",
+              borderRadius: 8,
+            },
+          },
+          h(
+            "div",
+            { style: { width: 120 } },
+            h("div", { style: { marginBottom: 4, fontSize: 12 } }, t("服务名")),
+            h(Input, {
+              value: item.name,
+              placeholder: "vnc",
+              onChange: (event) => update(index, { name: event.target.value }),
+            }),
+          ),
+          h(
+            "div",
+            { style: { width: 180 } },
+            h("div", { style: { marginBottom: 4, fontSize: 12 } }, t("主机地址")),
+            h(Input, {
+              value: item.host,
+              placeholder: "127.0.0.1",
+              onChange: (event) => update(index, { host: event.target.value }),
+            }),
+          ),
+          h(
+            "div",
+            { style: { width: 110 } },
+            h("div", { style: { marginBottom: 4, fontSize: 12 } }, t("端口")),
+            h(InputNumber, {
+              min: 1,
+              max: 65535,
+              value: item.port,
+              style: { width: "100%" },
+              onChange: (value) => update(index, { port: value || 0 }),
+            }),
+          ),
+          h(
+            "div",
+            { style: { width: 140 } },
+            h("div", { style: { marginBottom: 4, fontSize: 12 } }, t("显示名称")),
+            h(Input, {
+              value: item.label,
+              placeholder: "VNC",
+              onChange: (event) => update(index, { label: event.target.value }),
+            }),
+          ),
+          h(Button, { danger: true, onClick: () => remove(index) }, "删除"),
+        ),
+      ),
+      h(
+        Space,
+        null,
+        h(Button, { onClick: add, disabled: services.length >= 16 }, "添加服务"),
+        h(Button, { type: "primary", loading: saving, onClick: save }, "保存"),
+      ),
+    ),
   );
 }
 
@@ -592,7 +771,7 @@ function SshSettingsPanel() {
       : null,
     h(
       Paragraph,
-      { type: "secondary" },
+      null,
       "保存后手机端可经配套插件中继到该目标。敏感内容只在客户端通过域名或非 10/172/192 内网地址访问、可能暴露在公网，并且未开启 Web 登录认证、未配置 SSL/HTTPS 时受限；私有内网地址、同时开启登录认证与 HTTPS 的地址，以及「受信任的连接」中的地址都不设限。",
     ),
     h(
@@ -665,7 +844,8 @@ function SshSettingsPanel() {
                   Field,
                   {
                     label: "私钥路径",
-                    hint: keyConfigured ? "当前私钥已配置；修改路径后保存即生效。" : "例如 ~/.ssh/id_ed25519",
+                    status: keyConfigured ? "当前私钥已配置" : null,
+                    hint: "例如 ~/.ssh/id_ed25519",
                   },
                   h(Input, {
                     value: form.key_path,
@@ -691,7 +871,8 @@ function SshSettingsPanel() {
               Field,
               {
                 label: "私钥口令",
-                hint: passphraseConfigured ? "当前口令已配置；留空表示不修改。" : "私钥没有口令时留空。",
+                status: passphraseConfigured ? "当前口令已配置" : null,
+                hint: "留空表示不修改。",
               },
               h(Input.Password, {
                 value: passphrase,
@@ -705,7 +886,8 @@ function SshSettingsPanel() {
             Field,
             {
               label: "登录密码",
-              hint: passwordConfigured ? "当前密码已配置；留空表示不修改。" : "保存后不会回显。",
+              status: passwordConfigured ? "当前密码已配置" : null,
+              hint: "留空表示不修改。保存后不会回显。",
             },
             h(Input.Password, {
               value: password,
@@ -717,7 +899,7 @@ function SshSettingsPanel() {
       h(Divider, null),
       h(
         Text,
-        { type: "secondary", style: { display: "block", marginBottom: 12 } },
+        { strong: true, style: { display: "block", marginBottom: 12 } },
         configured
           ? tf("目标已配置：{target}", {
               target:
@@ -1362,7 +1544,7 @@ function PairingPanel() {
                   width: 200,
                   src: "data:image/png;base64," + issued.qrcode_img,
                 })
-              : h(Text, { type: "secondary" }, "二维码图片生成失败，请使用下方令牌。"),
+              : h(Text, { type: "danger" }, "二维码图片生成失败，请使用下方令牌。"),
           h(
             "div",
             { style: { marginTop: 12 } },
@@ -1384,7 +1566,7 @@ function PairingPanel() {
           ),
           h(
             Text,
-            { type: "secondary", style: { display: "block", margin: "12px 0 6px" } },
+            { strong: true, style: { display: "block", margin: "12px 0 6px" } },
             "访问令牌（仅显示一次）",
           ),
           h(Input.TextArea, { rows: 3, readOnly: true, value: issued.token || "" }),
@@ -1465,7 +1647,7 @@ function PairingPanel() {
                   ? h(
                       "div",
                       { style: { display: "flex", alignItems: "center", gap: 8 } },
-                      h(Text, { type: "secondary", style: { fontSize: 12 } }, "已吊销"),
+                      h(Text, { type: "danger", style: { fontSize: 12 } }, "已吊销"),
                       h(
                         Button,
                         { danger: true, size: "small", onClick: () => remove(item.jti) },
@@ -1513,9 +1695,7 @@ const LOG_CATEGORY_OPTIONS = [
   { value: "settings", label: "设置" },
   { value: "ssh", label: "SSH" },
   { value: "pairing", label: "配对" },
-  { value: "browser", label: "浏览器" },
   { value: "update", label: "更新" },
-  { value: "push", label: "推送" },
   { value: "other", label: "其他" },
 ];
 
@@ -1525,15 +1705,13 @@ function classifyLogLine(line) {
   const lower = line.toLowerCase();
   if (lower.includes("ssh relay") || lower.includes("ssh settings")) return "ssh";
   if (lower.includes("pairing")) return "pairing";
-  if (lower.includes("browser")) return "browser";
   if (lower.includes("[update]")) return "update";
-  if (lower.includes("push")) return "push";
   if (lower.includes("registered") || lower.includes("settings updated")) return "settings";
   return "other";
 }
 
 // 把原始行变成可筛选的条目。时间解析成本地时间：日志由服务端本地时钟写入，
-// 浏览器与服务端通常同机或同时区。
+// 客户端与服务端通常同机或同时区。
 function buildLogEntries(lines) {
   let lastAt = 0;
   let lastCategory = "other";
@@ -1704,7 +1882,7 @@ function AboutRow(props) {
   return h(
     "div",
     { style: { display: "flex", gap: 12, marginBottom: 6, fontSize: 13 } },
-    h("div", { style: { width: 96, opacity: 0.65 } }, props.label),
+    h("div", { style: { width: 96 } }, h(Text, { type: "secondary" }, props.label)),
     h("div", { style: { flex: 1 } }, props.children),
   );
 }
@@ -1723,18 +1901,24 @@ function formatBytes(size) {
   return (value / 1024 / 1024).toFixed(1) + " MB";
 }
 
-/** 智能体本地数据：管理客户端上传到服务端的本地数据包。 */
-function AgentDataPanel() {
-  const [agents, setAgents] = React.useState([]);
+/** 数据存储：查看 Bridge 保存的智能体数据与插件数据，按类型与插件筛选。 */
+function DataStoragePanel() {
+  const [kinds, setKinds] = React.useState([]);
+  const [items, setItems] = React.useState([]);
+  const [kind, setKind] = React.useState("all");
+  const [pluginId, setPluginId] = React.useState("all");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
 
   const load = React.useCallback(() => {
     setLoading(true);
     setError("");
-    request(AGENT_DATA_PATH, "GET")
-      .then((data) => setAgents(Array.isArray(data.agents) ? data.agents : []))
-      .catch((err) => setError(String(err.message || err || t("读取智能体数据失败"))))
+    request(DATA_PATH, "GET")
+      .then((data) => {
+        setKinds(Array.isArray(data.kinds) ? data.kinds : []);
+        setItems(Array.isArray(data.items) ? data.items : []);
+      })
+      .catch((err) => setError(String(err.message || err || t("读取数据存储失败"))))
       .finally(() => setLoading(false));
   }, []);
 
@@ -1742,19 +1926,43 @@ function AgentDataPanel() {
     load();
   }, [load]);
 
-  const remove = (agent) => {
+  const pluginOptions = [];
+  items.forEach((item) => {
+    if (item.kind !== "plugin") return;
+    if (!pluginOptions.includes(item.plugin_id)) pluginOptions.push(item.plugin_id);
+  });
+
+  const filtered = items.filter((item) => {
+    if (kind !== "all" && item.kind !== kind) return false;
+    if (kind === "plugin" && pluginId !== "all" && item.plugin_id !== pluginId) return false;
+    return true;
+  });
+
+  const remove = (item) => {
+    const isAgent = item.kind === "agent";
+    const name = isAgent ? item.label : item.plugin_id;
     Modal.confirm({
-      title: t("删除智能体数据"),
-      content: tf("将删除 {agent} 在服务端保存的本地数据。", {
-        agent: agent.agent_id,
-      }),
+      title: isAgent ? t("删除智能体数据") : t("删除插件数据"),
+      content: isAgent
+        ? tf("将删除 {agent} 在服务端保存的本地数据。", { agent: name })
+        : tf("将删除插件 {plugin} 在服务端保存的数据。", { plugin: name }),
       okText: t("删除"),
       cancelText: t("取消"),
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
-          await request(AGENT_DATA_PATH + "/" + encodeURIComponent(agent.agent_id), "DELETE");
-          message.success(t("已删除智能体数据"));
+          if (isAgent) {
+            await request(AGENT_DATA_PATH + "/" + encodeURIComponent(item.id), "DELETE");
+          } else {
+            const query = "?scope=" + encodeURIComponent(item.scope || "agent");
+            await request(
+              "/plugins/qwenpaw-node-bridge/plugin-data/" + encodeURIComponent(item.plugin_id) + query,
+              "DELETE",
+              undefined,
+              item.agent_id ? { "X-Agent-Id": item.agent_id } : undefined,
+            );
+          }
+          message.success(isAgent ? t("已删除智能体数据") : t("已删除插件数据"));
           await load();
         } catch (err) {
           message.error(String(err.message || err));
@@ -1762,6 +1970,12 @@ function AgentDataPanel() {
       },
     });
   };
+
+  const kindLabels = { agent: "智能体数据", plugin: "插件数据" };
+  const kindOptions = [{ value: "all", label: t("全部类型") }].concat(
+    kinds.map((value) => ({ value, label: t(kindLabels[value] || value) })),
+  );
+  const filteredEmpty = items.length > 0;
 
   return h(
     "div",
@@ -1779,21 +1993,44 @@ function AgentDataPanel() {
       { direction: "vertical", size: 10, style: { width: "100%" } },
       h(
         Space,
-        null,
+        { wrap: true },
         h(Button, { loading: loading, onClick: load }, "刷新"),
+        h(Select, {
+          value: kind,
+          style: { width: 160 },
+          options: kindOptions,
+          onChange: (value) => {
+            setKind(value);
+            if (value !== "plugin") setPluginId("all");
+          },
+        }),
+        kind === "plugin"
+          ? h(Select, {
+              value: pluginId,
+              style: { width: 220 },
+              options: [{ value: "all", label: t("全部插件") }].concat(
+                pluginOptions.map((value) => ({ value, label: value })),
+              ),
+              onChange: setPluginId,
+            })
+          : null,
       ),
       loading
         ? h(Text, { type: "secondary" }, "读取中…")
-        : agents.length === 0
-          ? h(Text, { type: "secondary" }, "还没有保存任何智能体数据")
+        : filtered.length === 0
+          ? h(
+              Text,
+              { type: "secondary" },
+              filteredEmpty ? t("当前筛选条件下没有数据") : t("还没有保存任何数据"),
+            )
           : h(
               Space,
               { direction: "vertical", size: 8, style: { width: "100%" } },
-              ...agents.map((agent) =>
+              ...filtered.map((item) =>
                 h(
                   "div",
                   {
-                    key: agent.agent_id,
+                    key: item.kind + ":" + item.id,
                     style: {
                       display: "flex",
                       alignItems: "center",
@@ -1807,13 +2044,25 @@ function AgentDataPanel() {
                   h(
                     "div",
                     null,
-                    h(Text, { strong: true }, agent.agent_id),
                     h(
                       "div",
-                      { style: { fontSize: 12, opacity: 0.72 } },
-                      tf("大小 {size}", { size: formatBytes(agent.size) }) +
+                      { style: { display: "flex", alignItems: "center", gap: 8 } },
+                      h(Text, { strong: true }, item.kind === "agent" ? item.label : item.plugin_id),
+                      h(
+                        Text,
+                        { type: "secondary", style: { fontSize: 12 } },
+                        t(kindLabels[item.kind] || item.kind),
+                      ),
+                    ),
+                    h(
+                      Text,
+                      { type: "secondary", style: { fontSize: 12 } },
+                      tf("大小 {size}", { size: formatBytes(item.size) }) +
                         " · " +
-                        tf("更新于 {time}", { time: agent.updated_at || "未知" }),
+                        tf("更新于 {time}", { time: item.updated_at || "未知" }) +
+                        (item.kind === "plugin" && item.agent_id
+                          ? " · " + tf("智能体 {agent}", { agent: item.agent_id })
+                          : ""),
                     ),
                   ),
                   h(
@@ -1821,7 +2070,7 @@ function AgentDataPanel() {
                     {
                       size: "small",
                       danger: true,
-                      onClick: () => remove(agent),
+                      onClick: () => remove(item),
                     },
                     "删除",
                   ),
@@ -2050,7 +2299,7 @@ function AboutPanel() {
     ),
     h(
       Field,
-      { label: "QP Node 提示", hint: "客户端读取同一份状态，按此开关决定是否提示。" },
+      { label: "QwenPaw Node 提示", hint: "客户端读取同一份状态，按此开关决定是否提示。" },
       h(Switch, {
         checked: form.notify_client,
         onChange: (checked) => update({ notify_client: Boolean(checked) }),
@@ -2221,7 +2470,7 @@ function LanguagePanel() {
     { direction: "vertical", size: 12, style: { width: "100%" } },
     h(
       Text,
-      { type: "secondary" },
+      null,
       "语言只影响 Bridge 自己的提示与设置页，不改变 QwenPaw 控制台的语言。",
     ),
     h(Select, {
@@ -2243,7 +2492,7 @@ function LanguagePanel() {
  * 插件设置页外壳。
  *
  * 菜单项只有一个（「QwenPaw Node Bridge」），页内按功能分块：目前只有 SSH 中继，
- * 后续要加检索、推送等设置时，在 BLOCKS 里追加一项即可，不用再注册路由。
+ * 后续要加检索、数据存储等设置时，在 BLOCKS 里追加一项即可，不用再注册路由。
  * `id` 用作锚点与折叠状态，改名会丢失用户已展开与否的偏好，因此保持稳定。
  */
 const BLOCKS = [
@@ -2254,16 +2503,22 @@ const BLOCKS = [
     render: () => h(PairingPanel),
   },
   {
-    id: "agentData",
-    title: "智能体数据",
-    description: "管理客户端上传到服务端的智能体本地数据包。",
-    render: () => h(AgentDataPanel),
+    id: "dataStorage",
+    title: "数据存储",
+    description: "查看 Bridge 保存的智能体数据与插件数据。",
+    render: () => h(DataStoragePanel),
   },
   {
     id: "ssh",
     title: "SSH 中继",
     description: "配置手机端「Bridge 中继」使用的 SSH 目标。",
     render: () => h(SshSettingsPanel),
+  },
+  {
+    id: "relay",
+    title: "TCP 中继",
+    description: "配置 VNC 等普通 TCP 服务，客户端插件经 WebSocket 转发。",
+    render: () => h(RelaySettingsPanel),
   },
   {
     id: "trusted",
@@ -2326,7 +2581,7 @@ function BridgeSettingsPage() {
     null,
     h(
       Paragraph,
-      { type: "secondary", style: { marginBottom: 16 } },
+      { style: { marginBottom: 16 } },
       "来自 QwenPaw Node Bridge 的设置。每块设置独立保存，改动不会影响其它块。",
     ),
     h(
@@ -2350,7 +2605,7 @@ function BridgeSettingsPage() {
           },
           h(
             Text,
-            { type: "secondary", style: { display: "block", marginBottom: openId === block.id ? 16 : 0 } },
+            { style: { display: "block", marginBottom: openId === block.id ? 16 : 0 } },
             block.description,
           ),
           openId === block.id ? block.render() : null,
