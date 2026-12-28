@@ -6,7 +6,7 @@
 
 A companion plugin for [QwenPaw Node](https://github.com/csdeTR/QwenPaw-Node) that fills in capabilities not provided by the core API.
 
-The plugin and the client are two independent repositories with separate versioning that does not correspond one-to-one to the client. The interface contract is described in the [protocol document](https://github.com/csdeTR/QwenPaw-Node/blob/master/docs/protocol.md) in the QwenPaw Node repository, and version changes are listed in this repository's [changelog](https://github.com/csdeTR/QwenPaw-Node-Bridge/blob/master/CHANGELOG.md).
+The plugin and the client are two independent repositories with separate versioning that does not correspond one-to-one to the client. The interface contract is described in the [protocol document](https://github.com/csdeTR/QwenPaw-Node/blob/master/docs/protocol.md) in the QwenPaw Node repository, and version changes are listed in this repository's [changelog](https://github.com/csdeTR/QwenPaw-Node-Bridge/blob/master/CHANGELOG.md). Installation, settings and device pairing are described in the [online documentation](https://csdetr.github.io/QwenPaw-Node/bridge) (Simplified Chinese).
 
 Current capabilities include full-text search, event streams, portability import forwarding, data storage, plugin config reading, SSH relay, generic TCP relay, device pairing (including pairing code extensions), update checks, OpenAPI documentation, and Bridge language settings.
 

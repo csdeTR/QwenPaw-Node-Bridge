@@ -4,7 +4,7 @@
 
 [QwenPaw Node](https://github.com/csdeTR/QwenPaw-Node) 的配套插件，为客户端补上核心 API 没有提供的能力。
 
-插件与客户端是两个独立仓库，版本号各自编号，与客户端版本不一一对应。两端之间的接口约定见 QwenPaw Node 仓库的 [协议文档](https://github.com/csdeTR/QwenPaw-Node/blob/master/docs/protocol.md)，版本变化见本仓库的 [变更记录](https://github.com/csdeTR/QwenPaw-Node-Bridge/blob/master/CHANGELOG.md)。
+插件与客户端是两个独立仓库，版本号各自编号，与客户端版本不一一对应。两端之间的接口约定见 QwenPaw Node 仓库的 [协议文档](https://github.com/csdeTR/QwenPaw-Node/blob/master/docs/protocol.md)，版本变化见本仓库的 [变更记录](https://github.com/csdeTR/QwenPaw-Node-Bridge/blob/master/CHANGELOG.md)。安装、设置与设备配对的完整说明见[在线文档](https://csdetr.github.io/QwenPaw-Node/bridge)。
 
 当前能力包括全文检索、事件流推送、portability 导入转发、数据存储、插件配置读取、SSH 中继、通用 TCP 中继、设备配对（含配对码扩展）、更新检查、OpenAPI 文档与 Bridge 语言设置。
 
