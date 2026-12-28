@@ -158,27 +158,24 @@ class MessageCallTest(unittest.TestCase):
 
 
 class PairingTunnelUiTest(unittest.TestCase):
-    """配对面板要能提交直连与 SSH 隧道混排的地址列表。"""
+    """配对面板只提交直连地址，不再提供 SSH 隧道行。"""
 
     def setUp(self):
         self.source = _read_ui()
 
-    def test_panel_offers_both_row_kinds(self):
-        self.assertIn("PAIRING_MAX_TUNNELS = 3", self.source)
-        self.assertIn('h(Radio.Button, { value: "direct" }, "直连")', self.source)
-        self.assertIn('h(Radio.Button, { value: "ssh" }, "SSH 隧道")', self.source)
+    def test_panel_has_no_tunnel_controls(self):
+        self.assertNotIn("PAIRING_MAX_TUNNELS", self.source)
+        self.assertNotIn('"SSH 隧道"', self.source)
+        self.assertNotIn("addTunnelRow", self.source)
+        self.assertNotIn("tunnelEntries", self.source)
 
-    def test_tunnel_count_is_enforced(self):
-        # 新增与切换两条路径都要拦在第 4 条之前。
-        self.assertIn('message.warning(t("隧道最多 3 条"))', self.source)
+    def test_request_body_only_carries_addresses(self):
+        self.assertNotRegex(self.source, r"tunnels:\s*tunnelEntries")
+        self.assertIn("addresses: filled.map((entry) => entry.url)", self.source)
 
-    def test_request_body_carries_tunnels_with_position(self):
-        self.assertRegex(self.source, r"tunnels: tunnelEntries")
-        self.assertRegex(self.source, r"tunnelEntries\.push\(\{\s*index,")
-
-    def test_qr_hint_explains_private_key_stays_off_qr(self):
+    def test_qr_hint_explains_direct_only(self):
         self.assertIn(
-            '"私钥不会写进二维码，扫码后由手机选择本机私钥。"',
+            '"配对码只包含直连地址，私钥与登录密码不会写进二维码。"',
             self.source,
         )
 

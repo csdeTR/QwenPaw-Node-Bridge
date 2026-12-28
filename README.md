@@ -44,7 +44,7 @@ curl -s http://127.0.0.1:8088/api/plugins/qwenpaw-node-bridge/info
 ```json
 {"plugin_version":"1.1.0","protocol_version":1,
  "server_version":"2.2.2.post1",
- "capabilities":["info","search","sse","portability","ssh","pairing","update","pairing_v2","pairing_v3","agent_data","plugin_data","plugin_config","relay"]}
+ "capabilities":["info","search","sse","portability","ssh","pairing","update","pairing_v2","agent_data","plugin_data","plugin_config","relay"]}
 ```
 
 返回 404 表示未安装；返回 401 只表示服务端开启了登录而请求没有携带令牌，不代表插件不存在。插件加载需要数秒，安装后立刻请求可能仍是 404，稍等片刻再试。

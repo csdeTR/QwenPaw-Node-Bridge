@@ -46,7 +46,7 @@ curl -s http://127.0.0.1:8088/api/plugins/qwenpaw-node-bridge/info
 ```json
 {"plugin_version":"1.0.2","protocol_version":1,
  "server_version":"2.2.2.post1",
- "capabilities":["info","search","sse","portability","ssh","pairing","update","pairing_v2","pairing_v3","agent_data","plugin_data","plugin_config","relay"]}
+ "capabilities":["info","search","sse","portability","ssh","pairing","update","pairing_v2","agent_data","plugin_data","plugin_config","relay"]}
 ```
 
 A 404 means the plugin is not installed; a 401 only means the server has login enabled and the request carried no token, not that the plugin is missing. The plugin takes a few seconds to load, so an immediate request after installation may still return 404; retry after a moment.

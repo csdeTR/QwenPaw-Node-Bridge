@@ -6,6 +6,12 @@
 
 本版为端内插件提供可选的 Bridge 数据备份与同步端点。
 
+### 配对码
+
+- 移除 `pairing_v3` 能力：配对码不再携带 SSH 隧道条目，只输出直连 `addr`/`alias`。
+  旧码里的 `ai`/`tun`/`tpass` 由新客户端按未知键忽略并降级为直连地址。
+- 配对面板去掉「SSH 隧道」行与隧道密码提示；`protocol_version` 与码内 `v` 仍为 1。
+
 ### 插件数据
 
 - 新增 `plugin_data` capability，`protocol_version` 仍为 1，旧客户端忽略该能力即可。
